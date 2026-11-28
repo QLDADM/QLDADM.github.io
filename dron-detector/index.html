@@ -141,6 +141,15 @@
   .card.ac { border-left-color: #4fd1ff; }  /* statek powietrzny ADS-L */
   .card.ac.acdrone { border-left-color: var(--warn); }
   .card.ac.em { border-left-color: var(--bad); }
+  /* historia dronów */
+  #histview .hbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+  #histview .hbar label.file input { display: none; }
+  #histview .hbar label.file span { display: inline-block; cursor: pointer; padding: 6px 10px; border: 1px solid var(--line);
+    border-radius: 8px; background: var(--panel); }
+  #histview .hsum { color: var(--muted); font-size: 13px; margin: 4px 2px; }
+  #histview .card .hact { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  #histview .card .hact button { padding: 4px 10px; font-size: 13px; }
+  #histview .card.shown { box-shadow: 0 0 0 2px var(--accent); }
   .sechead { margin: 16px 2px 2px; color: var(--muted); font-size: 13px; font-weight: 600; }
   .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
   .uid { font-weight: 600; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
@@ -285,11 +294,13 @@
         <select id="ttl"><option value="300">5 min</option><option value="1800">30 min</option><option value="0">nigdy</option></select></label>
     </div>
     <div id="sidescroll">
+    <div id="histview" hidden></div>
     <div id="list"><div class="empty">Połącz się z płytką Heltec albo CYD, żeby zobaczyć drony w zasięgu.</div></div>
     <div class="row">
       <button id="clearlist">Wyczyść listę</button>
-      <button id="histreload" title="Pobierz ponownie historię z pamięci Heltec">Odśwież historię</button>
-      <button id="histclear" class="foreign" title="Kasuje historię dronów zapisaną w Heltec">Wyczyść historię</button>
+      <button id="histbtn" class="primary" title="Wykryte drony i ich trasy zapisane na tym urządzeniu (także z karty CYD)">📜 Historia</button>
+      <button id="histreload" title="Pobierz ponownie historię z pamięci Heltec">Pamięć Heltec: odśwież</button>
+      <button id="histclear" class="foreign" title="Kasuje historię dronów zapisaną w Heltec">Pamięć Heltec: wyczyść</button>
     </div>
     <div id="lokinfo"></div>
     <p id="sidenote">Na Androidzie użyj Chrome, na iPhonie Bluefy. Oznaczenia swój/obcy trafiają do wszystkich połączonych płytek. Odległości liczone są z GPS tego urządzenia.<br>Dron Detector · wersja strony 1.0</p>
@@ -314,6 +325,7 @@
 <script src="radar.js"></script>
 <script src="lok.js"></script>
 <script src="k5.js"></script>
+<script src="hist.js"></script>
 <script>
 "use strict";
 const NUS = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -641,6 +653,7 @@ function onDrone(d, b, site = 1, via = boardLabel(b)) {
     if (merged.liveTrack.length > 300) merged.liveTrack.shift();
   }
   drones.set(k, merged);
+  RidHist.note(k, merged, seen, ant());
   // alarm: pierwszy raz albo po powrocie po dłuższej nieobecności; swoje nigdy
   const returning = before && seen - before.seen > REALERT_S * 1000;
   const waitForId = !d.id && now - merged.first < 8000;  // chwila na Basic ID, żeby nie alarmować dwa razy
@@ -684,13 +697,20 @@ function onNode(n, b) {
 
 // pozycja walizki: 1 = tablet; węzeł - ręcznie z mapy, a bez tego GPS z raportu
 function sitePos(nr) {
-  if (nr === 1) return me ? { lat: me.lat, lon: me.lon, src: "tablet" } : null;
+  if (nr === 1) {
+    const a = siteManual[1];
+    if (a && a.lat !== undefined) return { lat: a.lat, lon: a.lon, src: "antena" };
+    return me ? { lat: me.lat, lon: me.lon, src: "tablet" } : null;
+  }
   const m = siteManual[nr];
   if (m?.off) return null;  // pozycja usunięta - także GPS walizki jest pomijany
   if (m) return { lat: m.lat, lon: m.lon, src: "ręcznie" };
   const s = sites.get(nr);
   return s && s.gpsLat !== undefined ? { lat: s.gpsLat, lon: s.gpsLon, src: "GPS" } : null;
 }
+// punkt odniesienia dla odległości i azymutu drona: antena walizki 1 (📍 w panelu płytek), bez niej tablet
+const ant = () => sitePos(1);
+const antSet = () => siteManual[1]?.lat !== undefined;
 function sitePositions() {
   const out = {};
   for (const nr of [1, ...sites.keys()]) { const p = sitePos(nr); if (p) out[nr] = p; }
@@ -917,7 +937,12 @@ function renderBoards() {
       <span class="pill ${b.cls}">${esc(b.state || "—")}</span>${info}
       ${s?.net === "rx" && s.ncfg && b.rx ? loraCfgHtml(id, s.ncfg) : ""}
       <span class="acts"><button data-board="${esc(id)}" data-bact="${b.want ? "off" : "on"}" title="${b.want ? "Rozłącz tę płytkę" : "Połącz tę płytkę"}">${b.want ? "Rozłącz" : "Połącz"}</button></span></div>`;
-  }).join("") + [...sites.values()].sort((a, b) => a.nr - b.nr).map((s) => {
+  }).join("") + `<div class="board site" title="Od tego punktu liczone są odległość i azymut dronów (lista, mapa, historia) oraz położenie z siły sygnału walizki 1">
+      <span class="bn">📡 Antena</span>
+      <span>pozycja <b style="color:var(--${antSet() ? "ok" : "warn"})">${antSet() ? "ustawiona na mapie" : "jak tablet (GPS / 📍)"}</b></span>
+      <span class="acts"><button data-site="1" title="Kliknij, a potem miejsce anteny na mapie">📍 ustaw antenę</button>
+        ${antSet() ? '<button data-siteclr="1" title="Odległość i azymut znowu od tabletu">licz od tabletu</button>' : ""}</span></div>` +
+    [...sites.values()].sort((a, b) => a.nr - b.nr).map((s) => {
     const age = (Date.now() - s.at) / 1000, p = sitePos(s.nr);
     const bat = s.chg ? "ładowanie ⚡" : s.bat >= 0 ? `${s.bat}%` : "—";
     return `<div class="board site" title="Raporty przez LoRa (odbiera ${esc(s.via)})"><span class="bn">Walizka ${s.nr}</span>
@@ -1064,7 +1089,7 @@ function render() {
       if (d.lat !== undefined && age < 5 && sites.size) RidLok.calibrate(k, d.lat, d.lon, d.h, sp);
       const est = d.lat === undefined && sites.size && age <= STALE_S ? RidLok.estimate(k, sp, d.h) : null;
       const at = d.lat !== undefined ? d : est && !est.ring ? est : null;
-      return { k, d, tag: tagOf(d), age, est, dist: me && at ? geo(me.lat, me.lon, at.lat, at.lon).dist : Infinity };
+      return { k, d, tag: tagOf(d), age, est, dist: ant() && at ? geo(ant().lat, ant().lon, at.lat, at.lon).dist : Infinity };
     })
     .filter((x) => !(hideOwn && x.tag === "own"))
     .sort((a, b) => (a.age > STALE_S) - (b.age > STALE_S)
@@ -1074,7 +1099,7 @@ function render() {
     $("list").innerHTML = `<div class="empty">${anyConnected() ? "Brak dronów w zasięgu. Płytki nasłuchują…" : "Połącz się z płytką Heltec albo CYD, żeby zobaczyć drony w zasięgu."}</div>` + aircraftListHtml();
   } else {
     $("list").innerHTML = list.map(({ k, d, tag, age, est }) => {
-      const pos = d.lat !== undefined && me ? geo(me.lat, me.lon, d.lat, d.lon) : null;
+      const pos = d.lat !== undefined && ant() ? geo(ant().lat, ant().lon, d.lat, d.lon) : null;
       const op = d.olat !== undefined && me ? geo(me.lat, me.lon, d.olat, d.olon) : null;
       const opDrone = d.olat !== undefined && d.lat !== undefined ? geo(d.olat, d.olon, d.lat, d.lon).dist : null;
       const name = names[d.id];
@@ -1088,10 +1113,11 @@ function render() {
       if (d.h > HEIGHT_LIMIT_M && age <= STALE_S) h += `<div style="margin-top:4px;color:var(--bad);font-weight:700">⚠ ponad ${HEIGHT_LIMIT_M} m: ${Math.round(d.h)} m</div>`;
       if (age > STALE_S && age < LOST_WINDOW_S && d.st === 2) h += `<div style="margin-top:4px;color:var(--bad);font-weight:700">⚠ zanik sygnału w locie ${Math.round(age)} s temu</div>`;
       if (pos) h += `<div style="margin-top:6px"><span class="dist">${distText(pos.dist)}</span>
-        <span class="arrow" style="transform:rotate(${pos.brg}deg)">↑</span> ${cardinal(pos.brg)} ${Math.round(pos.brg)}°</div>`;
+        <span class="arrow" style="transform:rotate(${pos.brg}deg)">↑</span> ${cardinal(pos.brg)} <b>${Math.round(pos.brg)}°</b>
+        <small style="color:var(--muted)">od ${antSet() ? "anteny" : "tabletu"}</small></div>`;
       if (d.wifi) h += `<div style="margin-top:6px"><b>dron Wi-Fi: ${esc(d.wifi)}</b> · kanał ${d.ch ?? "—"} · bez Remote ID (brak pozycji)</div>`;
       if (est) {
-        const ep = me && !est.ring ? geo(me.lat, me.lon, est.lat, est.lon) : null;
+        const ep = ant() && !est.ring ? geo(ant().lat, ant().lon, est.lat, est.lon) : null;
         h += `<div class="est">📡 ${est.ring ? `${est.dist < 30 ? `<b>bardzo blisko</b> walizki ${est.levels[0].site} (poniżej ~30 m)` : `ok. <b>${distText(est.dist)}</b> od walizki ${est.levels[0].site}`} - kierunku nie da się ustalić z jednej walizki`
           : `położenie orientacyjne: <b>${ep ? `${distText(ep.dist)} ${cardinal(ep.brg)}` : "na mapie"}</b> ±${distText(est.err)} · z ${est.sites} walizek`}</div>`;
       }
@@ -1277,7 +1303,7 @@ async function startPick(nr) {
   pickSite = nr;
   m.getContainer().classList.add("picking");
   $("mapmsg").hidden = false;
-  $("mapmsg").textContent = `Kliknij na mapie miejsce walizki ${nr}.`;
+  $("mapmsg").textContent = nr === 1 ? "Kliknij na mapie miejsce anteny (walizka 1, statyw)." : `Kliknij na mapie miejsce walizki ${nr}.`;
 }
 
 // walizki na mapie: przeciągnięcie = ręczna pozycja, dotknięcie / prawy klik = menu (usuń pozycję, powrót do GPS)
@@ -1285,10 +1311,11 @@ function renderSites(pts) {
   const sp = sitePositions(), seen = new Set();
   for (const [nrs, p] of Object.entries(sp)) {
     const nr = Number(nrs);
-    if (nr === 1) continue;  // walizka 1 = znacznik tabletu
+    if (nr === 1 && !antSet()) continue;  // walizka 1 bez anteny = znacznik tabletu
     seen.add(nr);
-    const s = sites.get(nr), off = !s || (Date.now() - s.at) / 1000 > SITE_STALE_S;
-    const icon = L.divIcon({ className: "", iconSize: [26, 22], iconAnchor: [13, 11], html: `<div class="sicon${off ? " off" : ""}">W${nr}</div>` });
+    const s = sites.get(nr), off = nr !== 1 && (!s || (Date.now() - s.at) / 1000 > SITE_STALE_S);
+    const ico = nr === 1 ? "📡" : `W${nr}`;
+    const icon = L.divIcon({ className: "", iconSize: [26, 22], iconAnchor: [13, 11], html: `<div class="sicon${off && nr !== 1 ? " off" : ""}">${ico}</div>` });
     let m = siteLayers.get(nr);
     if (!m) {
       m = L.marker([p.lat, p.lon], { draggable: true, zIndexOffset: 500, icon }).addTo(map);
@@ -1297,10 +1324,13 @@ function renderSites(pts) {
       // menu walizki: dotknięcie znacznika (przytrzymanie na tablecie przejmuje przeciąganie) albo prawy klik
       const menu = () => {
         const gps = sites.get(nr)?.gpsLat !== undefined;
-        L.popup().setLatLng(m.getLatLng()).setContent(`<div style="display:flex;flex-direction:column;gap:6px"><b>Walizka ${nr}</b>
+        L.popup().setLatLng(m.getLatLng()).setContent(nr === 1
+          ? `<div style="display:flex;flex-direction:column;gap:6px"><b>Antena (walizka 1)</b>
+            <button id="siteoff">Usuń - licz od tabletu</button><small>Przeciągnij znacznik, żeby przesunąć antenę.</small></div>`
+          : `<div style="display:flex;flex-direction:column;gap:6px"><b>Walizka ${nr}</b>
           <button id="siteoff">Usuń pozycję</button>${siteManual[nr] && gps ? '<button id="siteclr">Wróć do pozycji z GPS</button>' : ""}
           <small>Przeciągnij znacznik, żeby przesunąć walizkę.</small></div>`).openOn(map);
-        $("siteoff").onclick = () => removeSitePos(nr);
+        $("siteoff").onclick = () => (nr === 1 ? clearSite(1) : removeSitePos(nr));
         if ($("siteclr")) $("siteclr").onclick = () => clearSite(nr);
       };
       m.on("click", menu);
@@ -1312,7 +1342,8 @@ function renderSites(pts) {
     if (m._dragging) continue;
     m.setLatLng([p.lat, p.lon]);
     if (m._off !== off) { m.setIcon(icon); m._off = off; }  // nowa ikona tylko przy zmianie (przerywałaby przeciąganie)
-    m.setTooltipContent(`Walizka ${nr} · pozycja: ${p.src}${off ? " · brak raportów" : ""}<br>dotknij - menu (usuń pozycję), przeciągnij - przesuń`);
+    m.setTooltipContent(nr === 1 ? "Antena walizki 1 - od niej liczone są odległość i azymut dronów<br>dotknij - menu, przeciągnij - przesuń"
+      : `Walizka ${nr} · pozycja: ${p.src}${off ? " · brak raportów" : ""}<br>dotknij - menu (usuń pozycję), przeciągnij - przesuń`);
     pts.push([p.lat, p.lon]);
   }
   for (const [nr, m] of siteLayers) if (!seen.has(nr)) { m.remove(); siteLayers.delete(nr); }
@@ -1400,7 +1431,7 @@ function renderMap(list) {
     const color = TAG_COLOR[tag] || "#f0b429";
     g.track.setLatLngs(d.track || []).setStyle({ color });
     g.drone.setLatLng([d.lat, d.lon]).setIcon(droneIcon(d, tag)).setOpacity(age > STALE_S ? 0.5 : 1);
-    g.drone.setTooltipContent(`${esc(mapLabel(d))}<br>↑${fmt(d.h ?? d.alt, " m")}${RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac) != null ? ` · AGL ${fmt(RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac), " m")}` : ""}${me ? ` · ↔${distText(geo(me.lat, me.lon, d.lat, d.lon).dist)}` : ""}${d.olat !== undefined ? `<br>🎮 ${distText(geo(d.lat, d.lon, d.olat, d.olon).dist)}` : ""}`);
+    g.drone.setTooltipContent(`${esc(mapLabel(d))}<br>↑${fmt(d.h ?? d.alt, " m")}${RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac) != null ? ` · AGL ${fmt(RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac), " m")}` : ""}${ant() ? (() => { const g = geo(ant().lat, ant().lon, d.lat, d.lon); return ` · ↔${distText(g.dist)} ${cardinal(g.brg)} ${Math.round(g.brg)}°`; })() : ""}${d.olat !== undefined ? `<br>🎮 ${distText(geo(d.lat, d.lon, d.olat, d.olon).dist)}` : ""}`);
     pts.push([d.lat, d.lon]);
     if (d.olat !== undefined) {
       if (!g.op) {
@@ -1876,6 +1907,140 @@ async function autoReconnect() {
 }
 // odświeżanie wieku danych, gdy płytka nic nie przysyła; bez przerysowania w trakcie wpisywania nazwy
 setInterval(() => { if (document.activeElement?.id !== "nameinp") render(); }, 2000);
+
+// ---------------------------------------------------------------- historia dronów (hist.js)
+
+let histDay = null, histCache = [], histLayer = null;
+const histShown = new Set();
+const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const dayText = (k) => { const [y, m, d] = k.split("-"); return `${d}.${m}.${y}`; };
+const hm = (t) => new Date(t).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
+const durText = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? "< 1 min" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const flightName = (f) => names[f.uid] || f.uid || (f.mac ? `bez ID (${f.mac})` : "bez ID");
+const fileStamp = (f) => `${dayKey(f.first)}_${hm(f.first).replace(":", "")}_${(f.uid || f.mac || "dron").slice(-6)}`;
+
+function setHistMode(on) {
+  $("histview").hidden = !on;
+  $("list").hidden = on;
+  $("histbtn").textContent = on ? "◀ Lista dronów" : "📜 Historia";
+  if (on) renderHist(); else hideTracks();
+}
+
+async function renderHist() {
+  let all;
+  try { all = await RidHist.list(); } catch (e) {
+    $("histview").innerHTML = `<div class="empty">Historia niedostępna w tej przeglądarce (${esc(e.message || e)}).</div>`;
+    return;
+  }
+  histCache = all;
+  const days = new Map();
+  for (const f of all) { const k = dayKey(f.first); days.set(k, (days.get(k) || 0) + 1); }
+  if (!histDay || !days.has(histDay)) histDay = days.keys().next().value || null;
+  const fl = all.filter((f) => dayKey(f.first) === histDay).sort((a, b) => a.first - b.first);
+  const withPts = fl.filter((f) => f.pts.length > 1);
+  let h = `<div class="hbar">
+      <select id="hday" title="Dzień">${[...days].map(([k, n]) => `<option value="${k}" ${k === histDay ? "selected" : ""}>${dayText(k)} (${n})</option>`).join("") || "<option>brak zapisów</option>"}</select>
+      <label class="file" title="Wskaż plik rid/rid-RRRRMMDD.jsonl z karty microSD CYD"><input type="file" id="hfile" accept=".jsonl,.json,.txt" multiple><span>💾 Wczytaj z karty CYD</span></label>
+      ${withPts.length ? `<button data-hall="1">Trasy dnia na mapie</button><button data-hexp="kml">KML dnia</button><button data-hexp="gpx">GPX dnia</button>` : ""}
+      ${histShown.size ? '<button data-hhide="1">Ukryj trasy</button>' : ""}
+      ${all.length ? '<button data-hclear="1" class="foreign" title="Kasuje całą historię na tym urządzeniu">Wyczyść historię</button>' : ""}
+    </div>
+    <div class="hsum">${all.length ? `${all.length} lotów w historii (ostatnie 90 dni). Odległość i azymut od ${antSet() ? "anteny" : "tabletu"}.` :
+      "Historia jest pusta. Drony zapisują się same, gdy strona jest połączona z płytką. Wcześniejsze loty wczytasz z karty CYD: plik <b>rid/rid-RRRRMMDD.jsonl</b>."}</div>`;
+  for (const f of fl) {
+    const model = droneModel(f.uid);
+    const tag = f.uid ? tags[f.uid] : null;
+    h += `<div class="card ${tag || ""} ${histShown.has(f.id) ? "shown" : ""}">
+      <div class="top"><div><div class="uid">${esc(flightName(f))}</div>
+        ${names[f.uid] ? `<div style="color:var(--muted);font-size:12px">${esc(f.uid)}</div>` : ""}</div>${tagBadge(tag)}</div>
+      ${model ? `<div style="margin-top:4px;color:var(--muted);font-size:13px">${esc(model)}</div>` : ""}
+      <div style="margin-top:6px"><b>${hm(f.first)} – ${hm(f.last)}</b> (${durText(f.last - f.first)}) <small style="color:var(--muted)">${esc(f.src)}</small></div>
+      <div class="nums">
+        <span>najbliżej <b>${f.near ? `${distText(f.near.dist)} ${cardinal(f.near.brg)} ${Math.round(f.near.brg)}°` : "—"}</b></span>
+        <span>maks. wys. <b>${f.maxH !== null ? `${Math.round(f.maxH)} m` : "—"}</b></span>
+        <span>maks. prędk. <b>${f.maxSpd !== null ? `${f.maxSpd.toFixed(1)} m/s` : "—"}</b></span>
+        <span>operator <b>${esc(f.op || "—")}</b></span>
+        <span>punktów trasy <b>${f.pts.length}</b></span>
+      </div>
+      ${f.sid ? `<div style="margin-top:4px;font-size:13px">opis: <b>${esc(f.sid)}</b></div>` : ""}
+      <div class="hact">${f.pts.length > 1 ? `<button data-htrk="${esc(f.id)}">${histShown.has(f.id) ? "Ukryj trasę" : "Trasa na mapie"}</button>
+        <button data-hkml="${esc(f.id)}">KML</button><button data-hgpx="${esc(f.id)}">GPX</button>` : `<small style="color:var(--muted)">${f.pts.length ? "jedna pozycja - za mało na trasę" : "bez pozycji - tylko odbiór sygnału"}</small>`}
+        <button data-hdel="${esc(f.id)}" class="foreign">Usuń</button></div>
+    </div>`;
+  }
+  $("histview").innerHTML = h;
+}
+
+const TRACK_COLORS = ["#ff3c3c", "#ffb020", "#3cd070", "#4fa8ff", "#d070ff", "#ff70b0", "#40e0d0"];
+async function showTracks() {
+  const m = await ensureMap();
+  if (!m) return;
+  if (!histLayer) histLayer = L.layerGroup().addTo(m);
+  histLayer.clearLayers();
+  const bounds = [];
+  let i = 0;
+  for (const f of histCache.filter((x) => histShown.has(x.id))) {
+    const color = TRACK_COLORS[i++ % TRACK_COLORS.length];
+    const ll = f.pts.map((p) => [p[1], p[2]]);
+    const model = droneModel(f.uid);
+    const label = `${esc(flightName(f))}${model ? ` · ${esc(model)}` : ""}<br>${hm(f.first)} – ${hm(f.last)}`;
+    L.polyline(ll, { color, weight: 3, opacity: 0.85 }).bindTooltip(label, { sticky: true }).addTo(histLayer);
+    L.circleMarker(ll[0], { radius: 6, color, fillColor: "#fff", fillOpacity: 1, weight: 3 }).bindTooltip(`start ${hm(f.pts[0][0])}<br>${label}`).addTo(histLayer);
+    L.circleMarker(ll[ll.length - 1], { radius: 6, color, fillColor: color, fillOpacity: 1, weight: 2 })
+      .bindTooltip(`koniec ${hm(f.pts[f.pts.length - 1][0])}<br>${label}`).addTo(histLayer);
+    if (f.opLat) L.circleMarker([f.opLat, f.opLon], { radius: 5, color, dashArray: "2 3", fillOpacity: 0 }).bindTooltip(`operator<br>${label}`).addTo(histLayer);
+    bounds.push(...ll);
+  }
+  if (bounds.length) { autoFit = false; m.fitBounds(bounds, { padding: [30, 30], maxZoom: 17 }); }
+}
+function hideTracks() {
+  histShown.clear();
+  if (histLayer) histLayer.clearLayers();
+}
+
+function exportFlights(fl, fmt, name) {
+  const text = fmt === "kml" ? RidHist.kml(fl, droneModel) : RidHist.gpx(fl, droneModel);
+  RidHist.download(`${name}.${fmt}`, text, fmt === "kml" ? "application/vnd.google-earth.kml+xml" : "application/gpx+xml");
+}
+
+$("histbtn").addEventListener("click", () => setHistMode($("histview").hidden));
+$("histview").addEventListener("change", async (e) => {
+  if (e.target.id === "hday") { histDay = e.target.value; hideTracks(); renderHist(); }
+  if (e.target.id === "hfile") {
+    let flights = 0, frames = 0, skipped = 0;
+    for (const file of e.target.files) {
+      try {
+        const r = await RidHist.importJsonl(await file.text(), ant());
+        flights += r.flights; frames += r.frames; skipped += r.skipped;
+      } catch (err) { alert(`Nie udało się wczytać ${file.name}: ${err.message || err}`); }
+    }
+    alert(`Wczytano ${flights} lotów z ${frames} ramek.${skipped ? ` Pominięto ${skipped} linii bez czasu (zapis sprzed ustawienia zegara CYD).` : ""}`);
+    histDay = null;
+    renderHist();
+  }
+});
+$("histview").addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const d = b.dataset, day = histCache.filter((f) => dayKey(f.first) === histDay && f.pts.length > 1);
+  if (d.htrk) { if (histShown.has(d.htrk)) histShown.delete(d.htrk); else histShown.add(d.htrk); await showTracks(); renderHist(); }
+  else if (d.hall) { day.forEach((f) => histShown.add(f.id)); await showTracks(); renderHist(); }
+  else if (d.hhide) { hideTracks(); renderHist(); }
+  else if (d.hkml || d.hgpx) { const f = histCache.find((x) => x.id === (d.hkml || d.hgpx)); if (f) exportFlights([f], d.hkml ? "kml" : "gpx", `dron_${fileStamp(f)}`); }
+  else if (d.hexp) exportFlights(day, d.hexp, `drony_${histDay}`);
+  else if (d.hdel) {
+    if (!confirm("Usunąć ten lot z historii?")) return;
+    histShown.delete(d.hdel);
+    await RidHist.remove(d.hdel);
+    await showTracks();
+    renderHist();
+  } else if (d.hclear) {
+    if (!confirm("Skasować CAŁĄ historię dronów zapisaną na tym urządzeniu?")) return;
+    await RidHist.clear();
+    hideTracks();
+    renderHist();
+  }
+});
 
 if (checkSupport()) autoReconnect();
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
