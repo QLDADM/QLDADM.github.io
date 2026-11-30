@@ -166,6 +166,10 @@
     border-bottom: 1px solid var(--line); font-size: 13px; }
   #histview .fl .hact { margin-top: 0; }
   #histview .fl button { padding: 3px 8px; font-size: 12px; }
+  .trafinfo { background: rgba(15, 20, 25, .85); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px;
+    font-size: 12px; line-height: 1.5; }
+  .trafinfo small { color: var(--muted); }
+  .leaflet-tooltip.trlbl { font-size: 11px; padding: 1px 4px; }
   .tsw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid #000; }
   #replay { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1000; background: rgba(15, 20, 25, .93);
     border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; color: var(--text); font-size: 13px; }
@@ -581,6 +585,7 @@ function onData(b, e) {
       renderBand();
     }
     else if (msg.tags) { b.tags = msg.tags; combineTags(); render(); }
+    else if (msg.traffic) onTraffic(msg.traffic);
     else if (msg.stags) { serverTags = msg.stags; combineTags(); render(); if (!$("histview").hidden) renderHist(); }
     else if (msg.h) onHist(b, msg.h);
     else if (msg.hp) onHistPoints(b, msg.hp);
@@ -1423,11 +1428,108 @@ async function ensureMap() {
       { maxZoom: 21, subdomains: "0123", attribution: "© Google" }),
   };
   (bases[store.get("rid-base", "OpenStreetMap")] || bases.OpenStreetMap).addTo(map);
-  L.control.layers(bases, null, { position: "topright" }).addTo(map);
+  // warstwy ruchu lotniczego (tylko z serwerem): włączona warstwa = serwer pyta o statki, dopóki strona jest widoczna
+  let overlays = null;
+  if (window.RID_SERVER) {
+    trafficGroups.adsb = L.layerGroup();
+    trafficGroups.ogn = L.layerGroup();
+    trafficInfo = L.control({ position: "bottomleft" });
+    trafficInfo.onAdd = () => { const d = L.DomUtil.create("div", "trafinfo"); d.id = "trafinfo"; return d; };
+    overlays = { "✈ Samoloty ADS-B": trafficGroups.adsb, "🪂 OGN / FLARM / ADS-L": trafficGroups.ogn };
+    for (const k of trafficOn) trafficGroups[k].addTo(map);
+    map.on("overlayadd", (e) => { const k = trafficKey(e.layer); if (k) { trafficOn.add(k); trafficSave(); } });
+    map.on("overlayremove", (e) => { const k = trafficKey(e.layer); if (k) { trafficOn.delete(k); trafficSave(); clearTraffic(k); } });
+    trafficInfo.addTo(map);
+    trafficInfoUpdate();
+  }
+  L.control.layers(bases, overlays, { position: "topright" }).addTo(map);
   map.on("baselayerchange", (e) => store.set("rid-base", e.name));
   map.on("dragstart", () => { autoFit = false; });  // użytkownik przesuwa mapę - nie przeskakujemy
   return map;
 }
+
+// ---------------------------------------------------------------- ruch lotniczy (warstwy mapy, tryb serwera)
+// Serwer pobiera ADS-B (adsb.lol, limit zapytań na dobę) i OGN / FLARM / ADS-L tylko dla włączonych warstw na widocznych
+// stronach; schowana karta wyłącza zapytania. Między odświeżeniami samoloty przesuwają się według kursu i prędkości.
+const trafficGroups = { adsb: null, ogn: null };  // warstwy Leaflet - tworzone razem z mapą (Leaflet ładuje się później)
+const trafficOn = new Set(store.get("rid-traffic", []).filter((k) => k === "adsb" || k === "ogn"));
+const trafficMarks = new Map();  // klucz statku -> marker
+let trafficData = { ac: [], at: 0, adsb: null };
+const trafficKey = (layer) => Object.keys(trafficGroups).find((k) => trafficGroups[k] === layer);
+function trafficSend() {
+  if (serverWs && serverWs.readyState === 1) serverWs.send(JSON.stringify({ layers: document.hidden ? [] : [...trafficOn] }));
+}
+function trafficSave() {
+  for (const k of ["adsb", "ogn"]) if (!trafficOn.has(k)) clearTraffic(k);  // wyłączona warstwa - jej statki znikają od razu
+  store.set("rid-traffic", [...trafficOn]);
+  trafficSend();
+  trafficInfoUpdate();
+}
+document.addEventListener("visibilitychange", trafficSend);
+function clearTraffic(k) {
+  for (const [key, m] of trafficMarks) if (key.startsWith(k + ":")) { m.remove(); trafficMarks.delete(key); }
+}
+let trafficInfo = null;
+function trafficInfoUpdate() {
+  const el = $("trafinfo");
+  if (!el) return;
+  const a = trafficData.adsb, n = (k) => trafficData.ac.filter((x) => x.src === k).length;
+  const parts = [];
+  if (trafficOn.has("adsb")) parts.push(`✈ ADS-B ${n("adsb")}${a?.every ? ` · co ${a.every} s` : ""}${a?.remaining != null ? ` · limit ${a.remaining}` : ""}${a?.err ? " · błąd" : ""} <small>(adsb.lol)</small>`);
+  if (trafficOn.has("ogn")) parts.push(`🪂 OGN ${n("ogn")} <small>(glidernet.org)</small>`);
+  if (parts.length && !serverAntPos()) parts.push('<span style="color:var(--warn)">ustaw pozycję walizki (📍), żeby widzieć ruch w okolicy</span>');
+  el.innerHTML = parts.join("<br>");
+  el.style.display = parts.length ? "" : "none";
+}
+function onTraffic(tr) {
+  trafficData = { ac: tr.ac || [], at: Date.now(), adsb: tr.adsb };
+  drawTraffic();
+  trafficInfoUpdate();
+}
+function planeIcon(a) {
+  const c = a.em && a.em !== "none" ? "#ff3c3c" : a.src === "ogn" ? "#ffd23c" : "#7fd4ff";
+  const shape = a.src === "ogn" && /śmigłowiec/.test(a.type) ? '<circle cx="15" cy="15" r="7" fill="COL" stroke="#000" stroke-width="1.4"/><line x1="3" y1="15" x2="27" y2="15" stroke="#000" stroke-width="2"/>'
+    : '<path d="M15 2 L17.5 11 L28 16 L28 18.5 L17.5 16 L17 24 L21 27 L21 28.5 L15 27 L9 28.5 L9 27 L13 24 L12.5 16 L2 18.5 L2 16 L12.5 11 Z" fill="COL" stroke="#000" stroke-width="1.2"/>';
+  return L.divIcon({ className: "dicon", iconSize: [26, 26], iconAnchor: [13, 13],
+    html: `<svg viewBox="0 0 30 30" style="width:26px;height:26px;transform:rotate(${a.trk ?? 0}deg)">${shape.replace(/COL/g, c)}</svg>` });
+}
+function drawTraffic() {
+  if (!map || !window.RID_SERVER) return;
+  const now = Date.now(), seen = new Set();
+  for (const a of trafficData.ac) {
+    if (!trafficOn.has(a.src)) continue;
+    let { lat, lon } = a;
+    // przesunięcie według kursu i prędkości od chwili pomiaru (najwyżej 90 s)
+    const dt = Math.min(90, (a.age || 0) + (now - trafficData.at) / 1000);
+    if (a.gs && a.trk != null && !a.ground) {
+      const d = a.gs * dt, r = (a.trk * Math.PI) / 180;
+      lat += (d * Math.cos(r)) / 111320;
+      lon += (d * Math.sin(r)) / (111320 * Math.cos((lat * Math.PI) / 180));
+    }
+    seen.add(a.key);
+    let m = trafficMarks.get(a.key);
+    const label = `${esc(a.call || a.reg || a.type || a.id)}${a.alt != null ? ` ${a.alt} m` : ""}`;
+    const tip = `<b>${esc(a.call || a.reg || a.id)}</b>${a.reg && a.call ? ` · ${esc(a.reg)}` : ""}<br>${esc([a.type, a.desc].filter(Boolean).join(" · ") || (a.src === "ogn" ? "OGN" : "ADS-B"))}
+      <br>wys. ${a.alt != null ? `${a.alt} m n.p.m.` : "—"}${a.vs ? ` (${a.vs > 0 ? "+" : ""}${a.vs} m/s)` : ""} · ${a.gs != null ? `${Math.round(a.gs * 3.6)} km/h` : "—"}${a.trk != null ? ` · kurs ${Math.round(a.trk)}°` : ""}
+      ${a.sq ? `<br>squawk ${esc(a.sq)}` : ""}${a.em && a.em !== "none" ? `<br><b style="color:#ff5a5a">ALARM: ${esc(a.em)}</b>` : ""}
+      <br><small>${a.src === "ogn" ? "OGN / FLARM / ADS-L (glidernet.org)" : "ADS-B (adsb.lol)"} · ${Math.round(dt)} s temu</small>`;
+    if (!m) {
+      if (!trafficGroups[a.src]) continue;
+      m = L.marker([lat, lon], { icon: planeIcon(a), zIndexOffset: 300 }).addTo(trafficGroups[a.src]);
+      m.bindTooltip(label, { permanent: true, direction: "right", className: "lbl trlbl", offset: [10, 0] });
+      m.bindPopup(tip);
+      trafficMarks.set(a.key, m);
+    } else {
+      m.setLatLng([lat, lon]);
+      if (m._trk !== a.trk) m.setIcon(planeIcon(a));
+      m.setTooltipContent(label);
+      m.setPopupContent(tip);
+    }
+    m._trk = a.trk;
+  }
+  for (const [k, m] of trafficMarks) if (!seen.has(k)) { m.remove(); trafficMarks.delete(k); }
+}
+setInterval(() => { if (trafficOn.size && trafficData.ac.length) drawTraffic(); }, 1000);
 
 function setSiteAt(nr, ll) {
   if (nr === 1 && window.RID_SERVER) { saveServerPos(ll.lat, ll.lng).then(() => { renderBoards(); render(); }); return; }
@@ -2453,7 +2555,7 @@ async function serverCmd(b, cmd) {
 let serverWs = null, serverRetry = 1000, serverMe = null;
 function serverConnect() {
   serverWs = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
-  serverWs.onopen = () => { serverRetry = 1000; $("noboard") && ($("noboard").textContent = "serwer: połączono"); };
+  serverWs.onopen = () => { serverRetry = 1000; $("noboard") && ($("noboard").textContent = "serwer: połączono"); trafficSend(); };
   serverWs.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
