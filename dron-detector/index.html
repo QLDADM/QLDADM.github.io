@@ -448,6 +448,7 @@ async function openGatt(b) {
     b.buffer = "";
     b.failures = 0;
     b.hint = "";
+    b.sdSync = null;  // historia z karty CYD - po każdym połączeniu dociągamy to, co doszło
     setConn(b, "połączono", "on");
     // czas z telefonu (godziny w historii także bez komputera), potem drony z pamięci płytki
     setTimeout(async () => { await send(b, `TIME ${Math.floor(Date.now() / 1000)}`); send(b, "HIST"); }, 800);
@@ -531,10 +532,13 @@ function onData(b, e) {
     if (!line) continue;
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.sl) { (b.sdRows = b.sdRows || []).push(msg.sl); continue; }  // linia z karty CYD (SDGET)
     if (msg.d) onDrone(msg.d, b);
     else if (msg.n) onNode(msg.n, b);
     else if (msg.adsl) onAdsl(msg.adsl);
-    else if (msg.s) { b.status = msg.s; renderBoards(); }
+    else if (msg.s) { b.status = msg.s; renderBoards(); sdSyncMaybe(b); }
+    else if (msg.sdls) onSdList(b, msg.sdls);
+    else if (msg.sdend) onSdEnd(b, msg.sdend);
     else if (msg.cs) {  // zajętość pasma: z CYD (walizka 1) albo z walizki przez LoRa (nr)
       const site = msg.cs.nr || 1;
       if (!bandsBy.has(site)) bandsBy.set(site, {});
@@ -548,6 +552,59 @@ function onData(b, e) {
     else if (msg.hclr) { for (const [k, d] of drones) if (d.hist && !d.live) drones.delete(k); b.histInfo = "historia wyczyszczona"; render(); renderBoards(); }
   }
   if (b.buffer.length > 4000) b.buffer = "";  // zabezpieczenie przed zgubionym końcem linii
+}
+
+// ---- historia z karty SD w CYD przez Bluetooth (bez wyjmowania karty): SDLS, potem SDGET <plik> <offset> porcjami
+// Wczytane miejsca w plikach zapamiętane w przeglądarce (osobno dla każdego CYD), więc pobierane jest tylko to, co doszło.
+const SD_SYNC_KEY = "rid-sdsync";
+const sdDone = (b) => store.get(SD_SYNC_KEY, {})[b.status?.name || "cyd"] || {};
+function sdSetDone(b, f, o) {
+  const all = store.get(SD_SYNC_KEY, {}), k = b.status?.name || "cyd";
+  all[k] = { ...(all[k] || {}), [f]: o };
+  store.set(SD_SYNC_KEY, all);
+}
+function sdSyncMaybe(b) {
+  const s = b.status;
+  if (!s || s.dev !== "cyd" || !s.sd || b.sdSync || !b.rx) return;
+  b.sdSync = { queue: [], total: 0, got: 0 };
+  send(b, "SDLS");
+}
+function onSdList(b, list) {
+  if (!b.sdSync) b.sdSync = { queue: [], total: 0, got: 0 };
+  const done = sdDone(b);
+  b.sdSync.queue = list.filter(([f, size]) => size > (done[f] || 0)).sort((x, y) => (x[0] < y[0] ? -1 : 1));
+  b.sdSync.total = b.sdSync.queue.reduce((a, [f, size]) => a + size - (done[f] || 0), 0);
+  b.sdSync.got = 0;
+  sdNext(b);
+}
+function sdNext(b) {
+  const q = b.sdSync.queue;
+  if (!q.length) {
+    b.histInfo = b.sdSync.total ? "historia z karty: pobrana" : "historia z karty: aktualna";
+    b.sdSync.file = null;
+    renderBoards();
+    if (!$("histview").hidden) renderHist();
+    return;
+  }
+  const [f, size] = q[0];
+  b.sdSync.file = f;
+  b.sdSync.size = size;
+  b.sdRows = [];
+  send(b, `SDGET ${f} ${sdDone(b)[f] || 0}`);
+}
+async function onSdEnd(b, e) {
+  const rows = b.sdRows || [];
+  b.sdRows = [];
+  if (!b.sdSync || e.f !== b.sdSync.file) return;
+  try { if (rows.length) await RidHist.importRows(rows, ant()); } catch (err) { console.warn("historia z karty CYD:", err); }
+  const prev = sdDone(b)[e.f] || 0;
+  sdSetDone(b, e.f, e.o);
+  b.sdSync.got += Math.max(0, e.o - prev);
+  const pct = b.sdSync.total ? Math.min(100, Math.round((b.sdSync.got * 100) / b.sdSync.total)) : 100;
+  b.histInfo = `historia z karty: ${pct}%`;
+  renderBoards();
+  if (e.eof || e.o >= b.sdSync.size || e.o <= prev) b.sdSync.queue.shift();  // koniec pliku albo brak postępu
+  sdNext(b);
 }
 
 // ---------------------------------------------------------------- dane
@@ -1946,7 +2003,7 @@ async function renderHist() {
       ${all.length ? '<button data-hclear="1" class="foreign" title="Kasuje całą historię na tym urządzeniu">Wyczyść historię</button>' : ""}
     </div>
     <div class="hsum">${all.length ? `${all.length} lotów w historii (ostatnie 90 dni). Odległość i azymut od ${antSet() ? "anteny" : "tabletu"}.` :
-      "Historia jest pusta. Drony zapisują się same, gdy strona jest połączona z płytką. Wcześniejsze loty wczytasz z karty CYD: plik <b>rid/rid-RRRRMMDD.jsonl</b>."}</div>`;
+      "Historia jest pusta. Drony zapisują się same, gdy strona jest połączona z płytką, a po połączeniu z CYD strona sama pobiera zapis z jego karty SD (postęp w panelu płytek)."}</div>`;
   for (const f of fl) {
     const model = droneModel(f.uid);
     const tag = f.uid ? tags[f.uid] : null;

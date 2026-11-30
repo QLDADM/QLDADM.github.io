@@ -156,17 +156,57 @@ const RidHist = (() => {
     return d;
   }
 
-  // tekst pliku .jsonl -> loty zapisane w historii; zwraca {flights, frames, skipped}
-  async function importJsonl(text, ref) {
+  // ten sam dron, czasy się pokrywają albo dzieli je mniej niż GAP_MS - to jeden lot
+  const overlaps = (a, b) => a.key === b.key && b.first <= a.last + GAP_MS && b.last >= a.first - GAP_MS;
+  function merge(a, b) {
+    const pts = a.pts.concat(b.pts).sort((x, y) => x[0] - y[0]);
+    const out = [];
+    for (const p of pts) if (!out.length || p[0] - out[out.length - 1][0] >= 1000) out.push(p);
+    a.pts = out.length > MAX_PTS ? out.filter((_, i) => i % Math.ceil(out.length / MAX_PTS) === 0) : out;
+    a.first = Math.min(a.first, b.first);
+    a.last = Math.max(a.last, b.last);
+    a.n += b.n;
+    for (const k of ["uid", "mac", "op", "sid"]) if (!a[k] && b[k]) a[k] = b[k];
+    if (a.opLat === null && b.opLat !== null) { a.opLat = b.opLat; a.opLon = b.opLon; }
+    if (b.maxH !== null && (a.maxH === null || b.maxH > a.maxH)) a.maxH = b.maxH;
+    if (b.maxSpd !== null && (a.maxSpd === null || b.maxSpd > a.maxSpd)) a.maxSpd = b.maxSpd;
+    if (b.near && (!a.near || b.near.dist < a.near.dist)) a.near = b.near;
+    if (!a.ref && b.ref) a.ref = b.ref;
+    if (a.src !== b.src && !a.src.includes(b.src)) a.src = `${a.src} + ${b.src}`;
+    return a;
+  }
+
+  // nowe loty z karty: łączenie z zapisanymi (także z lotem na żywo), zapis jedną transakcją
+  async function store(fresh) {
+    await flush();
+    const all = await req((await tx("readonly")).getAll());
+    const put = new Map(), del = new Set();
+    for (const f of fresh) {
+      let host = all.find((x) => !del.has(x.id) && overlaps(x, f));
+      if (!host) { all.push(f); put.set(f.id, f); continue; }
+      merge(host, f);
+      // połączony lot mógł teraz dosięgnąć kolejnego zapisanego - też go wchłania
+      for (const x of all) if (x !== host && !del.has(x.id) && overlaps(host, x)) { merge(host, x); del.add(x.id); put.delete(x.id); }
+      put.set(host.id, host);
+    }
+    const s = await tx("readwrite");
+    for (const id of del) s.delete(id);
+    for (const f of put.values()) s.put(f);
+    // lot w trakcie (na żywo) - dalej dopisujemy do połączonego wpisu
+    for (const [k, f] of active) {
+      const h = [...put.values()].find((x) => x.key === k && (x.id === f.id || overlaps(x, f)));
+      if (h) active.set(k, h);
+    }
+    return put.size;
+  }
+
+  // linie z karty (obiekty {"t","tr","mac","rssi","d"}) -> loty zapisane w historii; zwraca {flights, frames, skipped}
+  async function importRows(list, ref) {
     const rows = [];
     let skipped = 0;
-    for (const line of text.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const o = JSON.parse(line);
-        if (!o.t || !o.d) { skipped++; continue; }  // bez czasu (przed ustawieniem zegara) - pomijamy
-        rows.push(o);
-      } catch { skipped++; }
+    for (const o of list) {
+      if (!o || !o.t || !o.d) { skipped++; continue; }  // bez czasu (przed ustawieniem zegara) - pomijamy
+      rows.push(o);
     }
     rows.sort((a, b) => a.t - b.t);
     const macId = new Map();  // MAC -> numer seryjny (BLE 4 przysyła Basic ID osobno od pozycji)
@@ -190,9 +230,21 @@ const RidHist = (() => {
     }
     done.push(...open.values());
     const flights = done.filter((f) => f.uid || f.pts.length);
-    const s = await tx("readwrite");
-    for (const f of flights) s.put(f);
+    await store(flights);
     return { flights: flights.length, frames: rows.length, skipped };
+  }
+
+  // tekst pliku .jsonl z karty (wczytany ręcznie)
+  async function importJsonl(text, ref) {
+    const list = [];
+    let bad = 0;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try { list.push(JSON.parse(line)); } catch { bad++; }
+    }
+    const r = await importRows(list, ref);
+    r.skipped += bad;
+    return r;
   }
 
   // ---- eksport
@@ -231,5 +283,5 @@ const RidHist = (() => {
   }
 
   open().then(prune).catch((e) => console.warn("historia niedostępna", e));
-  return { note, flush, list, get, remove, clear, importJsonl, decode, kml, gpx, download, geo };
+  return { note, flush, list, get, remove, clear, importJsonl, importRows, decode, kml, gpx, download, geo };
 })();
