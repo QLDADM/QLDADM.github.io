@@ -1036,19 +1036,22 @@ function renderBoards() {
   const bad = (t) => `<small class="bad">${t}</small>`, sm = (t) => `<small>${t}</small>`;
   const batPill = (pct, chg) => chg ? sm("🔋⚡") : pct >= 0 ? (pct < 20 ? bad(`🔋 ${pct}%`) : sm(`🔋 ${pct}%`)) : "";
   // C5 nr 1 = Wi-Fi 2,4 GHz, nr 2 = 5 GHz - każde pasmo osobno, niedziałające na czerwono
-  const c5Pill = (c5) => Array.isArray(c5) ? ["2,4 GHz", "5 GHz"].map((b, i) => (c5[i] ? sm(`<i class="on"></i>${b}`) : bad(`<i class="off"></i>${b}`))).join("") : "";
+  const c5Pill = (c5, off) => !Array.isArray(c5) ? "" : off  // walizka offline - stan czujników nieznany (szare)
+    ? ["2,4 GHz", "5 GHz"].map((b) => sm(`<i title="brak danych - walizka offline"></i>${b}`)).join("")
+    : ["2,4 GHz", "5 GHz"].map((b, i) => (c5[i] ? sm(`<i class="on"></i>${b}`) : bad(`<i class="off"></i>${b}`))).join("");
   const pills = list.map((b) => {
     const s = b.status, id = [...boards.entries()].find(([, x]) => x === b)[0];
-    const head = !b.rx ? (b.want ? sm("łączę…") : bad("rozłączona"))
+    const off = b.server && b.offline;  // walizka bez łączności z serwerem - ostatni stan jest nieaktualny
+    const head = !b.rx ? (b.want ? sm("łączę…") : bad("rozłączona")) : off ? bad("offline")
       : sm(s?.net === "node" ? `węzeł W${s.nr}` : s?.net === "rx" ? "odbiornik" : s?.dev === "cyd" ? "centrala" : "połączona");
     // 2. wiersz: zasilanie i zapis, 3. wiersz: czujniki (C5, GPS) i błędy
-    const row2 = !b.rx ? [sm(esc(b.state || ""))] : [
+    const row2 = !b.rx ? [sm(esc(b.state || ""))] : off ? [bad("brak łączności")] : [
       s ? (s.chg === 2 ? sm("🔋 pełna") : s.chg === 1 && s.bmv <= 4300 ? sm("🔋 ładowanie") : s.bat >= 0 ? batPill(s.bat, 0) : sm("🔌 USB")) : "",
       s?.dev === "cyd" ? (s.sd === false ? bad("SD ✗") : sm("SD ✓")) : s?.mem != null ? sm(`zapis ${s.mem}`) : "",
     ];
     const row3 = !b.rx ? [] : [
-      c5Pill(s?.c5),
-      s?.gps ? (s.gps.ok ? sm("GPS ✓") : bad("GPS ✗")) : "",
+      c5Pill(s?.c5, off),
+      off ? "" : s?.gps ? (s.gps.ok ? sm("GPS ✓") : bad("GPS ✗")) : "",
       s?.neterr ? bad("LoRa ✗") : s?.net === "rx" ? sm(`LoRa: ${sites.size} walizk${sites.size === 1 ? "a" : sites.size >= 2 && sites.size <= 4 ? "i" : ""}`) : "",
       s?.nsim ? '<small class="sim">symulacja walizek</small>' : "",
     ];
@@ -1073,7 +1076,9 @@ function renderBoards() {
     const s = b.status;
     const id = [...boards.entries()].find(([, x]) => x === b)[0];
     let info = "";
-    if (s && b.rx) {
+    if (s && b.rx && b.server && b.offline) {
+      info = `<span>stan płytki i czujników <b style="color:var(--muted)">nieznany</b> - walizka nie łączy się z serwerem (wyłączona albo bez internetu)</span>`;
+    } else if (s && b.rx) {
       const bat = s.chg === 2 ? `<b style="color:var(--ok)">pełna ⚡</b>` : s.chg === 1 && s.bmv <= 4300 ? "<b>ładowanie ⚡</b>"
         : s.bat >= 0 ? `<b style="color:${s.bat <= 15 ? "var(--bad)" : s.bat <= 35 ? "var(--warn)" : "var(--ok)"}">${s.bat}%</b>` : "<b>USB</b>";
       const cyd = s.dev === "cyd";
@@ -2584,6 +2589,7 @@ function serverConnect() {
     }
     if (m.line.startsWith('{"online"')) {
       const on = JSON.parse(m.line).online;
+      b.offline = !on;
       setConn(b, on ? "online (serwer)" : "offline - brak połączenia walizki", on ? "on" : "off");
       return;
     }
@@ -2602,7 +2608,8 @@ async function serverStart() {
     const me = await (await fetch("/api/me")).json();
     serverMe = me;
     for (const d of me.devices || []) {
-      serverBoard(d.id);
+      const sb = serverBoard(d.id);
+      if (d.online === false) { sb.offline = true; setConn(sb, "offline - brak połączenia walizki", "off"); }
       if (d.lat != null) serverPos[d.id] = { lat: d.lat, lon: d.lon };
     }
     const hdr = document.querySelector("header");
