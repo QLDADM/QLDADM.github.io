@@ -51,6 +51,14 @@
   .alert button { background: rgba(0,0,0,.25); color: #fff; border-color: rgba(255,255,255,.4); padding: 5px 10px; }
   /* prawa kolumna: widok 3D i radar - dwa równe panele; tytuł i przycisk leżą na obrazie, legenda pod spodem */
   #right { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+  /* panel kierunku: róża kierunków ze strzałką na zaznaczonego drona */
+  #dirpanel { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px;
+    border: 1px solid rgba(60, 207, 122, .4); background: radial-gradient(ellipse at 50% 45%, #06220f 0%, #02100a 70%, #010805 100%); padding: 26px 8px 8px; }
+  #compass { flex: 1 1 auto; min-height: 140px; width: 100%; }
+  #dirinfo { flex: none; text-align: center; font-size: 14px; color: var(--text); }
+  #dirinfo .az { font: 700 30px ui-monospace, Consolas, monospace; color: #3ccf7a; margin: 2px 0; }
+  #dirinfo .nm { font-weight: 600; font-size: 15px; }
+  #dirinfo .mut { color: var(--muted); font-size: 13px; }
   #v3panel, #radarpanel { position: relative; flex: 1 1 0; min-height: 0; display: flex; overflow: hidden; border-radius: 10px;
     border: 1px solid rgba(60, 207, 122, .4); background: radial-gradient(ellipse at 50% 60%, #06220f 0%, #02100a 70%, #010805 100%); }
   .ptitle { position: absolute; top: 6px; left: 10px; right: 6px; z-index: 2; margin: 0; pointer-events: none;
@@ -266,6 +274,8 @@
     #view3d { flex: none; width: 100%; height: auto; aspect-ratio: 224 / 190; }
     #rbox { flex: 1 1 auto; height: min(92vw, 340px); }  /* cała szerokość panelu - koło na środku */
     #v3panel, #radarpanel { flex: none; }
+    #dirpanel { flex: none; }
+    #compass { flex: none; height: 230px; }
   }
 </style>
 </head>
@@ -312,22 +322,16 @@
     </div>
   </aside>
   <section id="right">
-    <div id="v3panel">
-      <h3 class="ptitle">WIDOK 3D <span><small id="v3info"></small><button class="popout" data-view="3d" title="Otwórz w nowej karcie na cały ekran">⤢</button></span></h3>
-      <svg id="view3d" viewBox="-112 -125 224 190"></svg>
+    <div id="dirpanel">
+      <h3 class="ptitle">KIERUNEK <span><small id="dirref"></small></span></h3>
+      <svg id="compass" viewBox="-115 -115 230 230"></svg>
+      <div id="dirinfo"></div>
     </div>
-    <div id="radarpanel">
-      <h3 class="ptitle">RADAR <span><small id="radarscale"></small><button class="popout" data-view="radar" title="Otwórz w nowej karcie na cały ekran">⤢</button></span></h3>
-      <div id="rbox"><div id="radarwrap"><div id="radarbox"><svg id="radar" viewBox="-110 -110 220 220"></svg><div id="sweep"></div><div id="radarmsg"></div></div></div></div>
-    </div>
-    <div class="rlegend"><span><i style="background:var(--ok)"></i>swój</span><span><i style="background:var(--bad)"></i>obcy</span>
-        <span><i style="background:var(--warn)"></i>nieoznaczony</span><span><i class="sq"></i>operator</span></div>
   </section>
   <section id="bandwrap"></section>
 </main>
 
 <script src="agl.js"></script>
-<script src="radar.js"></script>
 <script src="lok.js"></script>
 <script src="k5.js"></script>
 <script src="hist.js"></script>
@@ -1735,7 +1739,7 @@ function aircraftInfo() {
 }
 
 async function renderViews(list) {
-  renderRadar(list);
+  renderDir(list);
   renderBand();
   const m = await ensureMap();
   if (!m) {
@@ -1752,31 +1756,50 @@ async function renderViews(list) {
 
 $("fit").addEventListener("click", () => { autoFit = true; if (map) map.setZoom(5); render(); });
 
-const v3 = RidViews.view3d($("view3d"), $("v3info"));
-RidViews.fitRadar($("rbox"), $("radarwrap"));
-function renderRadar(list) {
-  const pts = [];
-  if (me) {
-    list.forEach(({ d, tag, age }, n) => {  // n łączy operatora z jego dronem w widoku 3D
-      const fresh = age <= STALE_S;
-      if (d.lat !== undefined) pts.push({ ...geo(me.lat, me.lon, d.lat, d.lon), kind: "d", tag, fresh, label: (names[d.id] || d.id || "?").slice(-6), h: d.h ?? null, n, agl: RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac),
-        op: d.olat !== undefined ? geo(d.lat, d.lon, d.olat, d.olon).dist : null });
-      if (d.olat !== undefined) pts.push({ ...geo(me.lat, me.lon, d.olat, d.olon), kind: "o", fresh, n });
-    });
+// ---- kierunek do drona: zaznaczony na liście / mapie, bez zaznaczenia - najbliższy z pozycją
+function compassSvg(brg, color, opBrg) {
+  let s = '<circle r="100" fill="none" stroke="#1f6b3d" stroke-width="2"/><circle r="66" fill="none" stroke="#123f24" stroke-width="1"/>';
+  for (let a = 0; a < 360; a += 10) {
+    const r1 = a % 90 === 0 ? 86 : a % 30 === 0 ? 91 : 95, rad = (a * Math.PI) / 180;
+    s += `<line x1="${(Math.sin(rad) * r1).toFixed(1)}" y1="${(-Math.cos(rad) * r1).toFixed(1)}" x2="${(Math.sin(rad) * 100).toFixed(1)}" y2="${(-Math.cos(rad) * 100).toFixed(1)}" stroke="#2f9e5c" stroke-width="${a % 30 ? 1 : 2}"/>`;
+    if (a % 30 === 0 && a % 90) s += `<text x="${(Math.sin(rad) * 76).toFixed(1)}" y="${(-Math.cos(rad) * 76 + 3.5).toFixed(1)}" fill="#5fae80" font-size="10" text-anchor="middle">${a}</text>`;
   }
-  const noPos = list.filter(({ d }) => d.lat === undefined).length;
-  const scale = RidViews.pickScale(pts);
-  const outside = pts.filter((p) => p.kind === "d" && p.dist > scale).length;
-  // bez GPS radar jest pusty bez napisu - brak pozycji pokazuje migający znacznik GPS w nagłówku
-  const msg = !me ? "" : [noPos && `${RidViews.dronesText(noPos)} bez pozycji`, outside && `${RidViews.dronesText(outside)} poza skalą`].filter(Boolean).join(", ");
-  $("radarscale").textContent = me ? `zasięg ${RidViews.distText(scale)}` : "";
-  $("radarmsg").textContent = msg;
-  RidViews.radar($("radar"), $("sweep"), pts, scale);
-  v3.set(pts.filter((p) => p.dist <= scale), scale, "");
-  RidViews.share("rid-view-phone", { pts, scale, msg, hasMe: !!me, me });
+  for (const [l, a, c] of [["N", 0, "#ff5a5a"], ["E", 90, "#9fe8bd"], ["S", 180, "#9fe8bd"], ["W", 270, "#9fe8bd"]]) {
+    const rad = (a * Math.PI) / 180;
+    s += `<text x="${(Math.sin(rad) * 74).toFixed(1)}" y="${(-Math.cos(rad) * 74 + 6).toFixed(1)}" fill="${c}" font-size="17" font-weight="700" text-anchor="middle">${l}</text>`;
+  }
+  if (opBrg != null) {  // kierunek do operatora - fioletowy znacznik na obwodzie
+    const r = (opBrg * Math.PI) / 180;
+    s += `<rect x="${(Math.sin(r) * 100 - 5).toFixed(1)}" y="${(-Math.cos(r) * 100 - 5).toFixed(1)}" width="10" height="10" fill="#b26bff" stroke="#000"/>`;
+  }
+  if (brg != null) s += `<g transform="rotate(${brg.toFixed(1)})"><line x1="0" y1="0" x2="0" y2="-82" stroke="${color}" stroke-width="5" stroke-linecap="round"/>
+    <path d="M0 -104 L12 -80 L0 -86 L-12 -80 Z" fill="${color}" stroke="#000" stroke-width="1.5"/></g>`;
+  return s + '<circle r="6" fill="#e6edf1" stroke="#000"/>';
 }
-// radar i widok 3D w nowej karcie, na cały ekran (dane przez BroadcastChannel, ta karta musi zostać otwarta)
-document.querySelectorAll(".popout").forEach((b) => b.addEventListener("click", () => window.open(`view.html?m=${b.dataset.view}`, "_blank")));
+function renderDir(list) {
+  const a = ant();
+  $("dirref").textContent = a ? `od ${antSet() ? "anteny" : "tabletu"}` : "";
+  let sel = expanded && list.find((x) => x.k === expanded), auto = false;
+  if (!sel) { sel = list.find((x) => x.age <= STALE_S && (x.d.lat !== undefined || (x.est && !x.est.ring))); auto = !!sel; }
+  if (!sel) {
+    $("compass").innerHTML = compassSvg(null);
+    $("dirinfo").innerHTML = '<div class="mut">Dotknij drona na liście albo na mapie, żeby zobaczyć kierunek.</div>';
+    return;
+  }
+  const { d, tag, age, est } = sel;
+  const at = d.lat !== undefined ? d : est && !est.ring ? est : null;
+  const g = a && at ? geo(a.lat, a.lon, at.lat, at.lon) : null;
+  const op = a && d.olat !== undefined ? geo(a.lat, a.lon, d.olat, d.olon) : null;
+  const color = TAG_COLOR[tag] || "#f0b429";
+  $("compass").innerHTML = compassSvg(g ? g.brg : null, color, op ? op.brg : null);
+  const model = droneModel(d.id), agl = d.lat !== undefined ? RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac) : null;
+  $("dirinfo").innerHTML = `<div class="nm">${esc(names[d.id] || (model && !model.startsWith("DJI, model") ? model : "") || d.id || d.wifi || "dron")}</div>
+    ${g ? `<div class="az">${cardinal(g.brg)} ${Math.round(g.brg)}°</div><div>${distText(g.dist)}${at === est ? ` <span class="mut">(z siły sygnału ±${distText(est.err)})</span>` : ""}</div>`
+      : `<div class="mut" style="margin:8px 0">${!a ? "brak pozycji anteny / tabletu (📍)" : "dron bez pozycji - kierunku nie da się ustalić"}</div>`}
+    <div class="mut">${[d.h != null ? `wys. ${Math.round(d.h)} m` : "", agl != null ? `AGL ${Math.round(agl)} m` : "", d.spd != null ? `${d.spd} m/s` : "",
+      op ? `operator ${cardinal(op.brg)} ${Math.round(op.brg)}° · ${distText(op.dist)}` : "", agoText(d, age)].filter(Boolean).join(" · ")}</div>
+    ${auto ? '<div class="mut">najbliższy dron - dotknij innego na liście albo na mapie</div>' : ""}`;
+}
 
 // zajętość kanałów: ile ramek Wi-Fi słychać, a nie widmo radiowe, więc np. ELRS i analogowego wideo tu nie widać
 const BAND_FRESH_S = 30;      // C5 podaje pasmo co ok. 10 s
