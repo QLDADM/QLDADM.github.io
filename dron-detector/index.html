@@ -1088,7 +1088,6 @@ function renderBoards() {
         ${s.net ? `<span>rola <select data-netb="${esc(id)}">${NET_ROLES.map(([v, t]) => `<option value="${v}" ${v === (s.net === "node" ? `node ${s.nr}` : s.net) ? "selected" : ""}>${t}</option>`).join("")}</select></span>` : ""}
         ${s.pc ? "<span><b>PC</b></span>" : ""}
         ${s.net === "node" && s.ncfg ? `<span>LoRa: wersja ustawień <b>${s.ncfg.ver}</b> (tryb ${s.ncfg.mode}, ${s.ncfg.pwr} dBm, sieć ${s.ncfg.id})</span>` : ""}
-        ${s.pend ? `<span>oznaczeń do przeniesienia <b>${s.pend}</b></span>` : ""}
         ${b.histInfo ? `<span>${esc(b.histInfo)}</span>` : ""}`;
     }
     return `<div class="board"><span class="bn">${esc(boardLabel(b))}</span>
@@ -1337,6 +1336,7 @@ function render() {
 // ---------------------------------------------------------------- mapa (Leaflet + OpenStreetMap) / radar
 
 let map = null, mapLoading = null, mapFailed = false, autoFit = true;
+let autoFitting = false;  // zmiana widoku przez samo dopasowanie - nie liczy się jako ruch użytkownika
 let picking = false, pickSite = null;  // 📍: czekamy na kliknięcie mapy - moja pozycja albo walizki pickSite
 const estLayers = new Map();  // klucz drona -> {img, mark} - obszar położenia z sygnału
 const siteLayers = new Map(); // numer walizki -> znacznik
@@ -1445,6 +1445,7 @@ async function ensureMap() {
   L.control.layers(bases, overlays, { position: "topright" }).addTo(map);
   map.on("baselayerchange", (e) => store.set("rid-base", e.name));
   map.on("dragstart", () => { autoFit = false; });  // użytkownik przesuwa mapę - nie przeskakujemy
+  map.on("zoomstart", () => { if (!autoFitting) autoFit = false; });  // użytkownik przybliża / oddala - też zostawiamy jego widok
   return map;
 }
 
@@ -1467,7 +1468,8 @@ function trafficSave() {
 }
 document.addEventListener("visibilitychange", trafficSend);
 function clearTraffic(k) {
-  for (const [key, m] of trafficMarks) if (key.startsWith(k + ":")) { m.remove(); trafficMarks.delete(key); }
+  for (const key of [...trafficMarks.keys()]) if (key.startsWith(k + ":")) trafficMarks.delete(key);
+  trafficGroups[k]?.clearLayers();  // z warstwy, nie tylko z mapy - inaczej wracają po ponownym włączeniu warstwy
 }
 let trafficInfo = null;
 function trafficInfoUpdate() {
@@ -1527,7 +1529,7 @@ function drawTraffic() {
     }
     m._trk = a.trk;
   }
-  for (const [k, m] of trafficMarks) if (!seen.has(k)) { m.remove(); trafficMarks.delete(k); }
+  for (const [k, m] of trafficMarks) if (!seen.has(k)) { trafficGroups[k.split(":")[0]]?.removeLayer(m); trafficMarks.delete(k); }
 }
 setInterval(() => { if (trafficOn.size && trafficData.ac.length) drawTraffic(); }, 1000);
 
@@ -1734,7 +1736,11 @@ function renderMap(list) {
   }
   if (autoFit && pts.length) {
     const b = L.latLngBounds(pts);
-    if (!map.getBounds().contains(b) || map.getZoom() < 10) map.fitBounds(b.pad(0.2), { maxZoom: 17, animate: false });
+    if (!map.getBounds().contains(b) || map.getZoom() < 10) {
+      autoFitting = true;
+      map.fitBounds(b.pad(0.2), { maxZoom: 17, animate: false });
+      autoFitting = false;
+    }
   }
 }
 
@@ -1904,7 +1910,11 @@ async function renderViews(list) {
   renderMap(list);
 }
 
-$("fit").addEventListener("click", () => { autoFit = true; if (map) map.setZoom(5); render(); });
+$("fit").addEventListener("click", () => {
+  autoFit = true;
+  if (map) { autoFitting = true; map.setZoom(5, { animate: false }); autoFitting = false; }
+  render();
+});
 
 // ---- kierunek do drona: zaznaczony na liście / mapie, bez zaznaczenia - najbliższy z pozycją
 function compassSvg(brg, color, opBrg) {
