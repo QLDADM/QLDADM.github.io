@@ -615,9 +615,23 @@ function sdNext(b) {
 async function onSdEnd(b, e) {
   const rows = b.sdRows || [];
   b.sdRows = [];
-  if (!b.sdSync || e.f !== b.sdSync.file) return;
+  if (!b.sdSync) { b.histInfo = "historia z karty: koniec pliku bez pobierania"; renderBoards(); return; }
+  if (e.f !== b.sdSync.file) { b.histInfo = `historia z karty: inny plik (${e.f} / ${b.sdSync.file})`; renderBoards(); return; }
   b.sdSync.act = Date.now();
-  try { if (rows.length) await RidHist.importRows(rows, ant()); } catch (err) { console.warn("historia z karty CYD:", err); }
+  b.histInfo = `historia z karty: zapis ${rows.length} linii…`;
+  renderBoards();
+  try {
+    if (typeof RidHist.importRows !== "function") throw new Error("stara wersja hist.js - odśwież stronę");
+    // zapis w przeglądarce nie może wisieć w nieskończoność - po 20 s komunikat zamiast „sprawdzam”
+    if (rows.length) await Promise.race([RidHist.importRows(rows, ant()),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("pamięć przeglądarki nie odpowiada")), 20000))]);
+  } catch (err) {
+    console.warn("historia z karty CYD:", err);
+    b.histInfo = `historia z karty: błąd - ${err.message || err}`;
+    b.sdSync.done = true;  // bez ponawiania w kółko; ponowi przy następnym połączeniu
+    renderBoards();
+    return;
+  }
   const prev = sdDone(b)[e.f] || 0;
   sdSetDone(b, e.f, e.o);
   b.sdSync.got += Math.max(0, e.o - prev);
