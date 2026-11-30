@@ -150,6 +150,13 @@
   #histview .card .hact { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   #histview .card .hact button { padding: 4px 10px; font-size: 13px; }
   #histview .card.shown { box-shadow: 0 0 0 2px var(--accent); }
+  .tsw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid #000; }
+  #replay { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1000; background: rgba(15, 20, 25, .93);
+    border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; color: var(--text); font-size: 13px; }
+  #replay .rph { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  #replay .rpc { display: flex; gap: 8px; align-items: center; }
+  #replay input[type=range] { flex: 1; }
+  #replay button, #replay select { padding: 4px 10px; }
   .sechead { margin: 16px 2px 2px; color: var(--muted); font-size: 13px; font-weight: 600; }
   .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
   .uid { font-weight: 600; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
@@ -290,8 +297,6 @@
       <label class="chk"><input type="checkbox" id="sound" checked> dźwięk</label>
       <label class="chk"><input type="checkbox" id="wake"> ekran nie gaśnie</label>
       <label class="chk"><input type="checkbox" id="hideown"> ukryj swoje</label>
-      <label class="chk" title="Drony bez sygnału dłużej znikają z listy (oprócz przypiętych 📌 i historii z płytki)">usuń nieaktywne po
-        <select id="ttl"><option value="300">5 min</option><option value="1800">30 min</option><option value="0">nigdy</option></select></label>
     </div>
     <div id="sidescroll">
     <div id="histview" hidden></div>
@@ -1185,9 +1190,7 @@ function tagBadge(t) {
 function render() {
   const now = Date.now();
   const hideOwn = $("hideown").checked;
-  // nieaktywne dłużej niż wybrany czas znikają (jak na CYD); zostają przypięte i historia pobrana z płytki
-  const ttl = Number($("ttl").value);
-  if (ttl) for (const [k, d] of drones) if (!pinned.has(k) && !d.hist && (now - d.seen) / 1000 > ttl) drones.delete(k);
+  // nieaktywne drony zostają na liście (wyszarzone) do „Wyczyść listę”; starsze loty są w Historii
   // u góry aktywne od najbliższego (bez pozycji: od najsilniejszego sygnału), niżej nieaktywne od najświeższego
   // położenie z siły sygnału (sieć walizek): drony z Remote ID kalibrują model, pozostałe dostają obszar
   const sp = sitePositions();
@@ -1858,8 +1861,6 @@ $("k5btn").addEventListener("click", () => { unlockAudio(); RidK5.toggle(); });
 RidK5.autoOpen();  // radio podłączone wcześniej na tym urządzeniu - bez pytania
 $("disconnectall").addEventListener("click", () => [...boards.values()].forEach(disconnect));
 $("hideown").addEventListener("change", render);
-$("ttl").value = String(store.get("rid-ttl", 300));
-$("ttl").addEventListener("change", () => { store.set("rid-ttl", Number($("ttl").value)); render(); });
 $("clearlist").addEventListener("click", () => {
   drones.clear();
   pinned.clear();  // wyczyszczona lista - przypięcia też
@@ -2078,7 +2079,7 @@ async function renderHist() {
     const model = droneModel(f.uid);
     const tag = f.uid ? tags[f.uid] : null;
     h += `<div class="card ${tag || ""} ${histShown.has(f.id) ? "shown" : ""}">
-      <div class="top"><div><div class="uid">${esc(flightName(f))}</div>
+      <div class="top"><div><div class="uid">${histShown.has(f.id) ? `<span class="tsw" style="background:${colorOf(f.id)}"></span>` : ""}${esc(flightName(f))}</div>
         ${names[f.uid] ? `<div style="color:var(--muted);font-size:12px">${esc(f.uid)}</div>` : ""}</div>${tagBadge(tag)}</div>
       ${model ? `<div style="margin-top:4px;color:var(--muted);font-size:13px">${esc(model)}</div>` : ""}
       <div style="margin-top:6px"><b>${hm(f.first)} – ${hm(f.last)}</b> (${durText(f.last - f.first)}) <small style="color:var(--muted)">${esc(f.src)}</small></div>
@@ -2090,15 +2091,34 @@ async function renderHist() {
         <span>punktów trasy <b>${f.pts.length}</b></span>
       </div>
       ${f.sid ? `<div style="margin-top:4px;font-size:13px">opis: <b>${esc(f.sid)}</b></div>` : ""}
-      <div class="hact">${f.pts.length > 1 ? `<button data-htrk="${esc(f.id)}">${histShown.has(f.id) ? "Ukryj trasę" : "Trasa na mapie"}</button>
+      <div class="hact">${f.pts.length > 1 ? `<button data-hplay="${esc(f.id)}" title="Odtwórz lot na mapie">▶ Odtwórz</button><button data-htrk="${esc(f.id)}">${histShown.has(f.id) ? "Ukryj trasę" : "Trasa na mapie"}</button>
         <button data-hkml="${esc(f.id)}">KML</button><button data-hgpx="${esc(f.id)}">GPX</button>` : `<small style="color:var(--muted)">${f.pts.length ? "jedna pozycja - za mało na trasę" : "bez pozycji - tylko odbiór sygnału"}</small>`}
-        ${srv ? "" : `<button data-hdel="${esc(f.id)}" class="foreign">Usuń</button>`}</div>
+        ${!srv ? `<button data-hdel="${esc(f.id)}" class="foreign">Usuń</button>`
+          : serverMe?.master ? `<button data-hdel="${esc(f.id)}" class="foreign" title="Usuwa ten lot z bazy serwera">Usuń lot</button>
+            <button data-hdeldrone="${esc(f.key)}" class="foreign" title="Usuwa z bazy wszystkie loty tego drona (wszystkie dni)">Usuń drona</button>` : ""}</div>
     </div>`;
   }
   $("histview").innerHTML = h;
 }
 
 const TRACK_COLORS = ["#ff3c3c", "#ffb020", "#3cd070", "#4fa8ff", "#d070ff", "#ff70b0", "#40e0d0"];
+const histColor = new Map();  // lot -> kolor trasy (ten sam na mapie i przy locie na liście)
+let histColorN = 0;
+function colorOf(id) {
+  if (!histColor.has(id)) histColor.set(id, TRACK_COLORS[histColorN++ % TRACK_COLORS.length]);
+  return histColor.get(id);
+}
+const brgOf = (a, b) => RidHist.geo(a[1], a[2], b[1], b[2]).brg;
+function arrowIcon(color, brg, size = 26) {
+  return L.divIcon({ className: "dicon", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+    html: `<svg viewBox="0 0 30 30" style="width:${size}px;height:${size}px;transform:rotate(${brg}deg)"><path d="M15 2 L26 27 L15 21 L4 27 Z" fill="${color}" stroke="#000" stroke-width="1.6"/></svg>` });
+}
+// krótki podpis na mapie: model i końcówka numeru (albo nazwa nadana na tym urządzeniu)
+function shortName(f) {
+  if (names[f.uid]) return names[f.uid];
+  const m = droneModel(f.uid), tail = (f.uid || f.mac || "").slice(-5);
+  return m && !m.startsWith("DJI, model") ? `${m.replace(/^DJI /, "")} ..${tail}` : f.uid ? `..${tail}` : "bez ID";
+}
 async function showTracks() {
   const m = await ensureMap();
   if (!m) return;
@@ -2107,22 +2127,102 @@ async function showTracks() {
   const bounds = [];
   let i = 0;
   for (const f of histCache.filter((x) => histShown.has(x.id))) {
-    const color = TRACK_COLORS[i++ % TRACK_COLORS.length];
+    const color = colorOf(f.id);
+    i++;
     const ll = f.pts.map((p) => [p[1], p[2]]);
     const model = droneModel(f.uid);
     const label = `${esc(flightName(f))}${model ? ` · ${esc(model)}` : ""}<br>${hm(f.first)} – ${hm(f.last)}`;
     L.polyline(ll, { color, weight: 3, opacity: 0.85 }).bindTooltip(label, { sticky: true }).addTo(histLayer);
     L.circleMarker(ll[0], { radius: 6, color, fillColor: "#fff", fillOpacity: 1, weight: 3 }).bindTooltip(`start ${hm(f.pts[0][0])}<br>${label}`).addTo(histLayer);
-    L.circleMarker(ll[ll.length - 1], { radius: 6, color, fillColor: color, fillOpacity: 1, weight: 2 })
-      .bindTooltip(`koniec ${hm(f.pts[f.pts.length - 1][0])}<br>${label}`).addTo(histLayer);
+    const n = f.pts.length;
+    L.marker(ll[n - 1], { icon: arrowIcon(color, brgOf(f.pts[n - 2], f.pts[n - 1])), zIndexOffset: 400 })
+      .bindTooltip(`${esc(shortName(f))} · ${hm(f.first)}–${hm(f.last)}`, { permanent: true, direction: "right", className: "lbl", offset: [12, 0] })
+      .addTo(histLayer);
     if (f.opLat) L.circleMarker([f.opLat, f.opLon], { radius: 5, color, dashArray: "2 3", fillOpacity: 0 }).bindTooltip(`operator<br>${label}`).addTo(histLayer);
     bounds.push(...ll);
   }
   if (bounds.length) { autoFit = false; m.fitBounds(bounds, { padding: [30, 30], maxZoom: 17 }); }
 }
 function hideTracks() {
+  stopReplay();
   histShown.clear();
   if (histLayer) histLayer.clearLayers();
+}
+
+// ---- odtwarzanie lotu: ikona drona jedzie po trasie według czasów punktów, pasek czasu, tempo 1x / 10x / 60x
+let rp = null;
+function replayAt(tm) {
+  const p = rp.f.pts;
+  let i = 1;
+  while (i < p.length - 1 && p[i][0] < tm) i++;
+  const a = p[i - 1], b = p[i];
+  const k = b[0] > a[0] ? Math.min(1, Math.max(0, (tm - a[0]) / (b[0] - a[0]))) : 1;
+  const dist = RidHist.geo(a[1], a[2], b[1], b[2]).dist, dt = (b[0] - a[0]) / 1000;
+  return { lat: a[1] + (b[1] - a[1]) * k, lon: a[2] + (b[2] - a[2]) * k, i, brg: brgOf(a, b),
+    h: a[3] != null && b[3] != null ? a[3] + (b[3] - a[3]) * k : (b[3] ?? a[3]), spd: dt > 0 ? dist / dt : null };
+}
+function replayDraw() {
+  const s = replayAt(rp.t), p = rp.f.pts;
+  rp.marker.setLatLng([s.lat, s.lon]);
+  const svg = rp.marker.getElement()?.querySelector("svg");
+  if (svg) svg.style.transform = `rotate(${s.brg}deg)`;
+  rp.trail.setLatLngs(p.slice(0, s.i).map((q) => [q[1], q[2]]).concat([[s.lat, s.lon]]));
+  const a = ant(), g = a ? RidHist.geo(a.lat, a.lon, s.lat, s.lon) : null;
+  $("rpinfo").textContent = [new Date(rp.t).toLocaleTimeString("pl-PL"), s.h != null ? `wys. ${Math.round(s.h)} m` : "",
+    s.spd != null ? `${(s.spd * 3.6).toFixed(0)} km/h` : "", g ? `od ${antSet() ? "anteny" : "tabletu"} ${distText(g.dist)} ${cardinal(g.brg)} ${Math.round(g.brg)}°` : ""]
+    .filter(Boolean).join(" · ");
+  if (!rp.drag) $("rpslider").value = Math.round(((rp.t - rp.t0) / Math.max(1, rp.t1 - rp.t0)) * 1000);
+  $("rpplay").textContent = rp.playing ? "⏸" : "▶";
+}
+function replayStep() {
+  if (!rp) return;
+  const now = performance.now(), dt = now - rp.last;
+  rp.last = now;
+  if (rp.playing) {
+    rp.t = Math.min(rp.t1, rp.t + dt * rp.speed);
+    if (rp.t >= rp.t1) rp.playing = false;
+  }
+  replayDraw();
+}
+function stopReplay() {
+  if (!rp) return;
+  clearInterval(rp.timer);
+  rp.marker.remove();
+  rp.trail.remove();
+  $("replay")?.remove();
+  rp = null;
+}
+async function startReplay(f) {
+  if (!f || f.pts.length < 2) return;
+  const m = await ensureMap();
+  if (!m) return;
+  stopReplay();
+  histShown.add(f.id);
+  await showTracks();
+  renderHist();
+  const color = colorOf(f.id);
+  rp = { f, t0: f.pts[0][0], t1: f.pts[f.pts.length - 1][0], t: f.pts[0][0], speed: 10, playing: true, last: performance.now(), drag: false };
+  rp.trail = L.polyline([], { color: "#fff", weight: 5, opacity: 0.85, interactive: false }).addTo(m);
+  rp.marker = L.marker([f.pts[0][1], f.pts[0][2]], { icon: arrowIcon(color, 0, 36), zIndexOffset: 1000, interactive: false }).addTo(m);
+  const box = document.createElement("div");
+  box.id = "replay";
+  box.innerHTML = `<div class="rph"><span><span class="tsw" style="background:${color}"></span><b>${esc(shortName(f))}</b>
+      ${hm(f.first)}–${hm(f.last)}</span><button id="rpclose" title="Zamknij odtwarzanie">✕</button></div>
+    <div class="rpc"><button id="rpplay">⏸</button><input type="range" id="rpslider" min="0" max="1000" value="0">
+      <select id="rpspeed"><option value="1">1×</option><option value="10" selected>10×</option><option value="60">60×</option></select></div>
+    <div id="rpinfo" style="margin-top:6px;color:var(--muted)"></div>`;
+  $("mapwrap").appendChild(box);
+  $("rpclose").onclick = stopReplay;
+  $("rpplay").onclick = () => {
+    if (rp.t >= rp.t1) rp.t = rp.t0;  // po końcu - od początku
+    rp.playing = !rp.playing;
+  };
+  $("rpspeed").onchange = (e) => { rp.speed = Number(e.target.value); };
+  $("rpslider").oninput = (e) => { rp.drag = true; rp.t = rp.t0 + (Number(e.target.value) / 1000) * (rp.t1 - rp.t0); };
+  $("rpslider").onchange = () => { rp.drag = false; };
+  autoFit = false;
+  m.fitBounds(f.pts.map((q) => [q[1], q[2]]), { padding: [40, 40], maxZoom: 17 });
+  rp.timer = setInterval(replayStep, 40);  // ok. 25 klatek na sekundę
 }
 
 function exportFlights(fl, fmt, name) {
@@ -2152,14 +2252,23 @@ $("histview").addEventListener("click", async (e) => {
   const d = b.dataset, day = histCache.filter((f) => dayKey(f.first) === histDay && f.pts.length > 1);
   if (d.htrk) { if (histShown.has(d.htrk)) histShown.delete(d.htrk); else histShown.add(d.htrk); await showTracks(); renderHist(); }
   else if (d.hall) { day.forEach((f) => histShown.add(f.id)); await showTracks(); renderHist(); }
+  else if (d.hplay) startReplay(histCache.find((x) => x.id === d.hplay));
   else if (d.hhide) { hideTracks(); renderHist(); }
   else if (d.hkml || d.hgpx) { const f = histCache.find((x) => x.id === (d.hkml || d.hgpx)); if (f) exportFlights([f], d.hkml ? "kml" : "gpx", `dron_${fileStamp(f)}`); }
   else if (d.hexp) exportFlights(day, d.hexp, `drony_${histDay}`);
   else if (d.hdel) {
     if (!confirm("Usunąć ten lot z historii?")) return;
     histShown.delete(d.hdel);
-    await RidHist.remove(d.hdel);
+    if (window.RID_SERVER) {  // z bazy serwera: punkty tego drona z czasu lotu
+      const f = histCache.find((x) => x.id === d.hdel);
+      if (f) await fetch(`/api/flights?key=${encodeURIComponent(f.key)}&first=${f.first}&last=${f.last}`, { method: "DELETE" });
+    } else await RidHist.remove(d.hdel);
     await showTracks();
+    renderHist();
+  } else if (d.hdeldrone) {
+    if (!confirm(`Usunąć z bazy WSZYSTKIE loty drona ${d.hdeldrone} (ze wszystkich dni)?`)) return;
+    hideTracks();
+    await fetch(`/api/drones?key=${encodeURIComponent(d.hdeldrone)}`, { method: "DELETE" });
     renderHist();
   } else if (d.hclear) {
     if (!confirm("Skasować CAŁĄ historię dronów zapisaną na tym urządzeniu?")) return;
@@ -2190,7 +2299,7 @@ async function serverCmd(b, cmd) {
     return r.ok;
   } catch { return false; }
 }
-let serverWs = null, serverRetry = 1000;
+let serverWs = null, serverRetry = 1000, serverMe = null;
 function serverConnect() {
   serverWs = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   serverWs.onopen = () => { serverRetry = 1000; $("noboard") && ($("noboard").textContent = "serwer: połączono"); };
@@ -2217,13 +2326,18 @@ async function serverStart() {
   for (const id of ["connect", "addboard", "disconnectall", "pinhint", "support"]) if ($(id)) $(id).hidden = true;
   try {
     const me = await (await fetch("/api/me")).json();
+    serverMe = me;
     for (const d of me.devices || []) serverBoard(d.id);
-    const out = document.createElement("a");
-    out.href = "/logout";
-    out.className = "pill";
-    out.textContent = `${me.login} · wyloguj`;
-    out.title = `Konto ${me.login} (${me.group})`;
-    document.querySelector("header").appendChild(out);
+    const hdr = document.querySelector("header");
+    for (const [href, text, title] of [["/konto", `👤 ${me.login}`, `Moje konto: hasło, logowanie dwuetapowe (grupa ${me.group})`],
+      ...(me.master ? [["/panel", "⚙ Panel", "Grupy, konta i walizki"]] : []), ["/logout", "Wyloguj", ""]]) {
+      const a = document.createElement("a");
+      a.href = href;
+      a.className = "pill";
+      a.textContent = text;
+      a.title = title;
+      hdr.appendChild(a);
+    }
   } catch { location.href = "/login"; return; }
   serverConnect();
 }
