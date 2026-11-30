@@ -498,6 +498,7 @@ function setConn(b, text, cls) {
 // zapis do płytki; przy intensywnym nadawaniu płytki przeglądarka potrafi odrzucić zapis ("operacja w toku") -
 // wtedy próbujemy jeszcze dwa razy; ostatni błąd zostaje w b.lastErr do komunikatu
 async function send(b, cmd) {
+  if (b.server) return serverCmd(b, cmd);
   if (!b.rx) return false;
   const data = new TextEncoder().encode(cmd + "\n");
   for (let i = 0; i < 3; i++) {
@@ -571,6 +572,7 @@ function sdSetDone(b, f, o) {
 // wywoływane przy każdym stanie płytki (co 5 s): start po poleceniach z chwili połączenia, a gdy CYD
 // przez 12 s nic nie przysłał (polecenie zgubione, zerwane połączenie) - ponowienie od zapamiętanego miejsca
 function sdSyncMaybe(b) {
+  if (b.server) return;  // w trybie serwera historia jest w bazie serwera
   const s = b.status, now = Date.now();
   if (!s || s.dev !== "cyd" || !s.sd || !b.rx) return;
   if (!b.sdSync) {
@@ -759,7 +761,7 @@ function onDrone(d, b, site = 1, via = boardLabel(b)) {
     if (merged.liveTrack.length > 300) merged.liveTrack.shift();
   }
   drones.set(k, merged);
-  RidHist.note(k, merged, seen, ant());
+  if (!window.RID_SERVER) RidHist.note(k, merged, seen, ant());  // w trybie serwera historię zapisuje serwer
   // alarm: pierwszy raz albo po powrocie po dłuższej nieobecności; swoje nigdy
   const returning = before && seen - before.seen > REALERT_S * 1000;
   const waitForId = !d.id && now - merged.first < 8000;  // chwila na Basic ID, żeby nie alarmować dwa razy
@@ -1042,7 +1044,7 @@ function renderBoards() {
     return `<div class="board"><span class="bn">${esc(boardLabel(b))}</span>
       <span class="pill ${b.cls}">${esc(b.state || "—")}</span>${info}
       ${s?.net === "rx" && s.ncfg && b.rx ? loraCfgHtml(id, s.ncfg) : ""}
-      <span class="acts"><button data-board="${esc(id)}" data-bact="${b.want ? "off" : "on"}" title="${b.want ? "Rozłącz tę płytkę" : "Połącz tę płytkę"}">${b.want ? "Rozłącz" : "Połącz"}</button></span></div>`;
+      <span class="acts">${b.server ? "" : `<button data-board="${esc(id)}" data-bact="${b.want ? "off" : "on"}" title="${b.want ? "Rozłącz tę płytkę" : "Połącz tę płytkę"}">${b.want ? "Rozłącz" : "Połącz"}</button>`}</span></div>`;
   }).join("") + `<div class="board site" title="Od tego punktu liczone są odległość i azymut dronów (lista, mapa, historia) oraz położenie z siły sygnału walizki 1">
       <span class="bn">📡 Antena</span>
       <span>pozycja <b style="color:var(--${antSet() ? "ok" : "warn"})">${antSet() ? "ustawiona na mapie" : "jak tablet (GPS / 📍)"}</b></span>
@@ -1157,7 +1159,7 @@ const EU_CATS = ["", "otwarta", "szczególna", "certyfikowana"];
 const OP_LOC = ["miejsce startu", "na żywo", "stała"];
 // model po początku numeru seryjnego: tylko kody potwierdzone na prawdziwych dronach
 // Model z numeru seryjnego Remote ID: DJI = 1581F + kod modelu. Tylko potwierdzone kody (deklaracje zgodności FAA,
-// stan 2023, własny test Avata 2, rejestr FAA - Matrice 4T, loty 27-28.11.2026 - Matrice 4TD, 5T, FlyCart 100; Matrice 400 z wykluczenia). Ta sama tabela jest w rid-cyd/src/models.h - zmieniać razem.
+// stan 2023, własny test Avata 2, rejestr FAA - Matrice 4T, loty 27-28.11.2026 - Matrice 4TD, 5T, FlyCart 100 i Matrice 400 potwierdzone 30.11). Ta sama tabela jest w rid-cyd/src/models.h - zmieniać razem.
 const DRONE_MODELS = {
   "1581F6W8": "DJI Avata 2", "1581F4QW": "DJI Avata", "1581F45T": "DJI Mavic 3", "1581F4QZ": "DJI Mavic 3 Cine",
   "1581F67P": "DJI Mavic 3 Classic", "1581F67Q": "DJI Mavic 3 Pro", "1581F6MK": "DJI Mavic 3 Pro Cine",
@@ -1165,7 +1167,7 @@ const DRONE_MODELS = {
   "1581F5YH": "DJI Mini 3", "1581F3YT": "DJI Air 2S", "1581F4Z4": "DJI Inspire 3", "1581F4BN": "DJI Matrice 30",
   "1581F5BK": "DJI Matrice 30T", "1581F1ZN": "DJI Matrice 300 RTK", "1581F446": "DJI Agras T30",
   "1581F574": "DJI Agras T40", "1581F08Q3": "DJI Mavic Pro Platinum", "1581F7K3": "DJI Matrice 4T",
-  "1581F8HG": "DJI Matrice 4TD", "1581FCJ9": "DJI Matrice 5T", "1581F8DB": "DJI FlyCart 100", "1581FAN4": "DJI Matrice 400",
+  "1581F8HG": "DJI Matrice 4TD", "1581FCJ9": "DJI Matrice 5T", "1581F8DB": "DJI Matrice 400", "1581FAN4": "DJI FlyCart 100",
 };
 function droneModel(id) {
   if (!id) return null;
@@ -2033,25 +2035,44 @@ function setHistMode(on) {
 }
 
 async function renderHist() {
-  let all;
-  try { all = await RidHist.list(); } catch (e) {
-    $("histview").innerHTML = `<div class="empty">Historia niedostępna w tej przeglądarce (${esc(e.message || e)}).</div>`;
+  let days, fl, total;
+  const srv = !!window.RID_SERVER;
+  try {
+    if (srv) {  // historia z bazy serwera (wszystkie walizki konta)
+      days = new Map((await (await fetch("/api/days")).json()).map((x) => [x.day, x.n]));
+      if (!histDay || !days.has(histDay)) histDay = days.keys().next().value || null;
+      fl = histDay ? await (await fetch(`/api/flights?day=${histDay}`)).json() : [];
+      const a = ant();
+      for (const f of fl) if (a) for (const q of f.pts) {
+        const g = RidHist.geo(a.lat, a.lon, q[1], q[2]);
+        if (!f.near || g.dist < f.near.dist) f.near = { dist: g.dist, brg: g.brg, t: q[0] };
+      }
+      histCache = fl;
+      total = [...days.values()].reduce((s, n) => s + n, 0);
+    } else {
+      const all = await RidHist.list();
+      histCache = all;
+      days = new Map();
+      for (const f of all) { const k = dayKey(f.first); days.set(k, (days.get(k) || 0) + 1); }
+      if (!histDay || !days.has(histDay)) histDay = days.keys().next().value || null;
+      fl = all.filter((f) => dayKey(f.first) === histDay);
+      total = all.length;
+    }
+  } catch (e) {
+    $("histview").innerHTML = `<div class="empty">Historia niedostępna (${esc(e.message || e)}).</div>`;
     return;
   }
-  histCache = all;
-  const days = new Map();
-  for (const f of all) { const k = dayKey(f.first); days.set(k, (days.get(k) || 0) + 1); }
-  if (!histDay || !days.has(histDay)) histDay = days.keys().next().value || null;
-  const fl = all.filter((f) => dayKey(f.first) === histDay).sort((a, b) => a.first - b.first);
+  fl.sort((a, b) => a.first - b.first);
   const withPts = fl.filter((f) => f.pts.length > 1);
   let h = `<div class="hbar">
       <select id="hday" title="Dzień">${[...days].map(([k, n]) => `<option value="${k}" ${k === histDay ? "selected" : ""}>${dayText(k)} (${n})</option>`).join("") || "<option>brak zapisów</option>"}</select>
-      <label class="file" title="Wskaż plik rid/rid-RRRRMMDD.jsonl z karty microSD CYD"><input type="file" id="hfile" accept=".jsonl,.json,.txt" multiple><span>💾 Wczytaj z karty CYD</span></label>
+      ${srv ? "" : '<label class="file" title="Wskaż plik rid/rid-RRRRMMDD.jsonl z karty microSD CYD"><input type="file" id="hfile" accept=".jsonl,.json,.txt" multiple><span>💾 Wczytaj z karty CYD</span></label>'}
       ${withPts.length ? `<button data-hall="1">Trasy dnia na mapie</button><button data-hexp="kml">KML dnia</button><button data-hexp="gpx">GPX dnia</button>` : ""}
       ${histShown.size ? '<button data-hhide="1">Ukryj trasy</button>' : ""}
-      ${all.length ? '<button data-hclear="1" class="foreign" title="Kasuje całą historię na tym urządzeniu">Wyczyść historię</button>' : ""}
+      ${total && !srv ? '<button data-hclear="1" class="foreign" title="Kasuje całą historię na tym urządzeniu">Wyczyść historię</button>' : ""}
     </div>
-    <div class="hsum">${all.length ? `${all.length} lotów w historii (ostatnie 90 dni). Odległość i azymut od ${antSet() ? "anteny" : "tabletu"}.` :
+    <div class="hsum">${total ? `${srv ? `Historia z serwera (${days.size} dni).` : `${total} lotów w historii (ostatnie 90 dni).`} Odległość i azymut od ${antSet() ? "anteny" : "tabletu"}.` :
+      srv ? "Na serwerze nie ma jeszcze żadnych dronów z Twoich walizek." :
       "Historia jest pusta. Drony zapisują się same, gdy strona jest połączona z płytką, a po połączeniu z CYD strona sama pobiera zapis z jego karty SD (postęp w panelu płytek)."}</div>`;
   for (const f of fl) {
     const model = droneModel(f.uid);
@@ -2071,7 +2092,7 @@ async function renderHist() {
       ${f.sid ? `<div style="margin-top:4px;font-size:13px">opis: <b>${esc(f.sid)}</b></div>` : ""}
       <div class="hact">${f.pts.length > 1 ? `<button data-htrk="${esc(f.id)}">${histShown.has(f.id) ? "Ukryj trasę" : "Trasa na mapie"}</button>
         <button data-hkml="${esc(f.id)}">KML</button><button data-hgpx="${esc(f.id)}">GPX</button>` : `<small style="color:var(--muted)">${f.pts.length ? "jedna pozycja - za mało na trasę" : "bez pozycji - tylko odbiór sygnału"}</small>`}
-        <button data-hdel="${esc(f.id)}" class="foreign">Usuń</button></div>
+        ${srv ? "" : `<button data-hdel="${esc(f.id)}" class="foreign">Usuń</button>`}</div>
     </div>`;
   }
   $("histview").innerHTML = h;
@@ -2148,7 +2169,67 @@ $("histview").addEventListener("click", async (e) => {
   }
 });
 
-if (checkSupport()) autoReconnect();
+// ---------------------------------------------------------------- tryb serwera (strona z serwera Dron Detector)
+// Serwer wstrzykuje window.RID_SERVER = true. Walizki (CYD przez Wi-Fi i MQTT) są „płytkami” bez Bluetooth:
+// linie JSON przychodzą WebSocketem w tym samym formacie co z Bluetooth, polecenia idą przez /api/cmd.
+
+function serverBoard(dev) {
+  const id = `srv:${dev}`;
+  let b = boards.get(id);
+  if (!b) {
+    b = { device: { name: dev }, server: true, rx: true, buffer: "", failures: 0, want: true, status: null, tags: {},
+      state: "", cls: "", histKeys: new Map(), histPts: new Map(), histInfo: "" };
+    boards.set(id, b);
+    setConn(b, "przez serwer", "on");
+  }
+  return b;
+}
+async function serverCmd(b, cmd) {
+  try {
+    const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dev: b.device.name, cmd }) });
+    return r.ok;
+  } catch { return false; }
+}
+let serverWs = null, serverRetry = 1000;
+function serverConnect() {
+  serverWs = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  serverWs.onopen = () => { serverRetry = 1000; $("noboard") && ($("noboard").textContent = "serwer: połączono"); };
+  serverWs.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    if (!m.dev || typeof m.line !== "string") return;
+    const b = serverBoard(m.dev);
+    if (m.line.startsWith('{"online"')) {
+      const on = JSON.parse(m.line).online;
+      setConn(b, on ? "online (serwer)" : "offline - brak połączenia walizki", on ? "on" : "off");
+      return;
+    }
+    onData(b, { target: { value: new TextEncoder().encode(m.line + "\n") } });
+  };
+  serverWs.onclose = (ev) => {
+    if (ev.code === 4401) { location.href = "/login"; return; }
+    for (const b of boards.values()) if (b.server) setConn(b, "serwer: łączę ponownie…", "wait");
+    setTimeout(serverConnect, serverRetry);
+    serverRetry = Math.min(30000, serverRetry * 2);
+  };
+}
+async function serverStart() {
+  for (const id of ["connect", "addboard", "disconnectall", "pinhint", "support"]) if ($(id)) $(id).hidden = true;
+  try {
+    const me = await (await fetch("/api/me")).json();
+    for (const d of me.devices || []) serverBoard(d.id);
+    const out = document.createElement("a");
+    out.href = "/logout";
+    out.className = "pill";
+    out.textContent = `${me.login} · wyloguj`;
+    out.title = `Konto ${me.login} (${me.group})`;
+    document.querySelector("header").appendChild(out);
+  } catch { location.href = "/login"; return; }
+  serverConnect();
+}
+
+if (window.RID_SERVER) serverStart();
+else if (checkSupport()) autoReconnect();
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
