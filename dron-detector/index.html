@@ -575,7 +575,8 @@ function sdSyncMaybe(b) {
   if (!s || s.dev !== "cyd" || !s.sd || !b.rx) return;
   if (!b.sdSync) {
     if (now - (b.connAt || 0) < 2500) return;
-    b.sdSync = { queue: [], total: 0, got: 0, listed: false, done: false, act: now };
+    // porcja i tempo (ms na linię): powiadomienia BLE nie mają potwierdzeń - przy brakach wolniej i mniej
+    b.sdSync = { queue: [], total: 0, got: 0, listed: false, done: false, act: now, max: 8000, ms: 25 };
     b.histInfo = "historia z karty: sprawdzam…";
     send(b, "SDLS");
     return;
@@ -610,7 +611,7 @@ function sdNext(b) {
   b.sdSync.file = f;
   b.sdSync.size = size;
   b.sdRows = [];
-  send(b, `SDGET ${f} ${sdDone(b)[f] || 0}`);
+  send(b, `SDGET ${f} ${sdDone(b)[f] || 0} ${Math.round(b.sdSync.max || 8000)} ${Math.round(b.sdSync.ms ?? 25)}`);
 }
 async function onSdEnd(b, e) {
   const rows = b.sdRows || [];
@@ -618,6 +619,19 @@ async function onSdEnd(b, e) {
   if (!b.sdSync) { b.histInfo = "historia z karty: koniec pliku bez pobierania"; renderBoards(); return; }
   if (e.f !== b.sdSync.file) { b.histInfo = `historia z karty: inny plik (${e.f} / ${b.sdSync.file})`; renderBoards(); return; }
   b.sdSync.act = Date.now();
+  // CYD podaje, ile linii wysłał - braki = zgubione powiadomienia; ta sama porcja jeszcze raz, wolniej i mniejsza
+  if (e.n !== undefined && rows.length < e.n) {
+    b.sdSync.ms = Math.min(300, Math.max(40, (b.sdSync.ms || 25) * 2));
+    b.sdSync.max = Math.max(2000, (b.sdSync.max || 8000) / 2);
+    b.sdSync.lost = (b.sdSync.lost || 0) + 1;
+    b.histInfo = `historia z karty: zwalniam (${rows.length}/${e.n} linii, ${b.sdSync.ms} ms)`;
+    renderBoards();
+    if (b.sdSync.lost > 12) { b.histInfo = "historia z karty: połączenie gubi dane - spróbuj bliżej CYD"; b.sdSync.done = true; renderBoards(); return; }
+    sdNext(b);
+    return;
+  }
+  b.sdSync.lost = 0;
+  b.sdSync.max = Math.min(24000, (b.sdSync.max || 8000) * 1.25);
   b.histInfo = `historia z karty: zapis ${rows.length} linii…`;
   renderBoards();
   try {
