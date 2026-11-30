@@ -449,6 +449,7 @@ async function openGatt(b) {
     b.failures = 0;
     b.hint = "";
     b.sdSync = null;  // historia z karty CYD - po każdym połączeniu dociągamy to, co doszło
+    b.connAt = Date.now();
     setConn(b, "połączono", "on");
     // czas z telefonu (godziny w historii także bez komputera), potem drony z pamięci płytki
     setTimeout(async () => { await send(b, `TIME ${Math.floor(Date.now() / 1000)}`); send(b, "HIST"); }, 800);
@@ -532,7 +533,11 @@ function onData(b, e) {
     if (!line) continue;
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
-    if (msg.sl) { (b.sdRows = b.sdRows || []).push(msg.sl); continue; }  // linia z karty CYD (SDGET)
+    if (msg.sl) {  // linia z karty CYD (SDGET)
+      (b.sdRows = b.sdRows || []).push(msg.sl);
+      if (b.sdSync) b.sdSync.act = Date.now();
+      continue;
+    }
     if (msg.d) onDrone(msg.d, b);
     else if (msg.n) onNode(msg.n, b);
     else if (msg.adsl) onAdsl(msg.adsl);
@@ -563,14 +568,28 @@ function sdSetDone(b, f, o) {
   all[k] = { ...(all[k] || {}), [f]: o };
   store.set(SD_SYNC_KEY, all);
 }
+// wywoływane przy każdym stanie płytki (co 5 s): start po poleceniach z chwili połączenia, a gdy CYD
+// przez 12 s nic nie przysłał (polecenie zgubione, zerwane połączenie) - ponowienie od zapamiętanego miejsca
 function sdSyncMaybe(b) {
-  const s = b.status;
-  if (!s || s.dev !== "cyd" || !s.sd || b.sdSync || !b.rx) return;
-  b.sdSync = { queue: [], total: 0, got: 0 };
-  send(b, "SDLS");
+  const s = b.status, now = Date.now();
+  if (!s || s.dev !== "cyd" || !s.sd || !b.rx) return;
+  if (!b.sdSync) {
+    if (now - (b.connAt || 0) < 2500) return;
+    b.sdSync = { queue: [], total: 0, got: 0, listed: false, done: false, act: now };
+    b.histInfo = "historia z karty: sprawdzam…";
+    send(b, "SDLS");
+    return;
+  }
+  if (b.sdSync.done || now - b.sdSync.act < 12000) return;
+  b.sdSync.act = now;
+  if (!b.sdSync.listed) send(b, "SDLS");
+  else sdNext(b);
 }
 function onSdList(b, list) {
   if (!b.sdSync) b.sdSync = { queue: [], total: 0, got: 0 };
+  if (b.sdSync.listed) return;  // odpowiedź na ponowione SDLS - lista już jest
+  b.sdSync.listed = true;
+  b.sdSync.act = Date.now();
   const done = sdDone(b);
   b.sdSync.queue = list.filter(([f, size]) => size > (done[f] || 0)).sort((x, y) => (x[0] < y[0] ? -1 : 1));
   b.sdSync.total = b.sdSync.queue.reduce((a, [f, size]) => a + size - (done[f] || 0), 0);
@@ -582,6 +601,7 @@ function sdNext(b) {
   if (!q.length) {
     b.histInfo = b.sdSync.total ? "historia z karty: pobrana" : "historia z karty: aktualna";
     b.sdSync.file = null;
+    b.sdSync.done = true;
     renderBoards();
     if (!$("histview").hidden) renderHist();
     return;
@@ -596,6 +616,7 @@ async function onSdEnd(b, e) {
   const rows = b.sdRows || [];
   b.sdRows = [];
   if (!b.sdSync || e.f !== b.sdSync.file) return;
+  b.sdSync.act = Date.now();
   try { if (rows.length) await RidHist.importRows(rows, ant()); } catch (err) { console.warn("historia z karty CYD:", err); }
   const prev = sdDone(b)[e.f] || 0;
   sdSetDone(b, e.f, e.o);
