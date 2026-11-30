@@ -1300,7 +1300,7 @@ function render() {
       </div>`;
       if (expanded === k) {
         h += `<div class="more">
-          <input id="nameinp" maxlength="40" placeholder="nazwa na tym telefonie, np. Mavic 3T OSP" value="${esc(name || "")}" ${d.id ? "" : "disabled"}>
+          <input id="nameinp" maxlength="40" placeholder="własna nazwa" title="Własna nazwa drona - zapamiętana na tym urządzeniu" value="${esc(name || "")}" ${d.id ? "" : "disabled"}>
           <div class="row">
             <button class="own ${tag === "own" ? "active" : ""}" data-act="own" ${d.id ? "" : "disabled"}>${tag === "own" ? "✓ " : ""}Swój</button>
             <button class="foreign ${tag === "foreign" ? "active" : ""}" data-act="foreign" ${d.id ? "" : "disabled"}>${tag === "foreign" ? "✓ " : ""}Obcy</button>
