@@ -38,6 +38,9 @@
   .pill.gpsbad { color: #fff; background: var(--bad); border-color: var(--bad); font-weight: 600; animation: gpsblink 1s steps(2, start) infinite; }
   @keyframes gpsblink { 50% { opacity: .35; } }
   .bar { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 0; color: var(--muted); font-size: 13px; }
+  .sidetabs { display: flex; gap: 6px; padding-top: 2px; }
+  .sidetabs button { flex: 1; padding: 9px; font-size: 15px; font-weight: 600; }
+  .sidetabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   .bar b { color: var(--text); font-weight: 600; }
   .note { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
     margin: 10px 0; font-size: 14px; }
@@ -303,6 +306,7 @@
     <button id="fit" title="Pokaż wszystkie drony i tablet">Dopasuj</button>
   </section>
   <aside id="side">
+    <div class="sidetabs"><button id="tablive" class="active">📡 Na żywo</button><button id="tabhist" title="Wykryte drony i ich trasy">📜 Historia</button></div>
     <div class="bar">
       <label class="chk"><input type="checkbox" id="sound" checked> dźwięk</label>
       <label class="chk"><input type="checkbox" id="wake"> ekran nie gaśnie</label>
@@ -313,7 +317,6 @@
     <div id="list"><div class="empty">Połącz się z płytką Heltec albo CYD, żeby zobaczyć drony w zasięgu.</div></div>
     <div class="row">
       <button id="clearlist">Wyczyść listę</button>
-      <button id="histbtn" class="primary" title="Wykryte drony i ich trasy zapisane na tym urządzeniu (także z karty CYD)">📜 Historia</button>
       <button id="histreload" title="Pobierz ponownie historię z pamięci Heltec">Pamięć Heltec: odśwież</button>
       <button id="histclear" class="foreign" title="Kasuje historię dronów zapisaną w Heltec">Pamięć Heltec: wyczyść</button>
     </div>
@@ -530,8 +533,20 @@ async function sendAll(cmd) {
   return res.some(Boolean);
 }
 
+let serverTags = {};  // tryb serwera: oznaczenia grupy z serwera (/api/tags, linia {"stags"}) - one się liczą
 function combineTags() {
-  tags = Object.assign({}, ...[...boards.values()].map((b) => b.tags));
+  tags = window.RID_SERVER ? { ...serverTags } : Object.assign({}, ...[...boards.values()].map((b) => b.tags));
+}
+// oznaczenie drona: na serwerze (zapis w grupie i rozesłanie do walizek) albo w połączonych płytkach przez Bluetooth
+async function saveTag(uid, act) {
+  if (!window.RID_SERVER) return sendAll(`TAG ${uid} ${act}`);
+  try {
+    const r = await fetch("/api/tags", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid, tag: act }) });
+    if (!r.ok) return false;
+    serverTags = await r.json();
+    combineTags();
+    return true;
+  } catch { return false; }
 }
 
 function onData(b, e) {
@@ -561,6 +576,7 @@ function onData(b, e) {
       renderBand();
     }
     else if (msg.tags) { b.tags = msg.tags; combineTags(); render(); }
+    else if (msg.stags) { serverTags = msg.stags; combineTags(); render(); if (!$("histview").hidden) renderHist(); }
     else if (msg.h) onHist(b, msg.h);
     else if (msg.hp) onHistPoints(b, msg.hp);
     else if (msg.hend !== undefined) onHistEnd(b, msg.hend);
@@ -1012,7 +1028,7 @@ function renderBoards() {
       s?.nsim ? '<small class="sim">symulacja walizek</small>' : "",
     ];
     return `<button class="dev${open ? " open" : ""}" data-dev="${esc(id)}" title="${esc((b.device.name || b.status?.name || boardLabel(b)).replace(/^RID-/, ""))}: ${esc(b.state || "")} - kliknij po szczegóły">
-      <span class="l1"><i class="${b.rx ? "on" : b.want ? "wait" : "off"}"></i><b>${esc(boardLabel(b))}</b>${head}</span>
+      <span class="l1"><i class="${b.server ? (b.cls === "on" ? "on" : b.cls === "wait" ? "wait" : "off") : b.rx ? "on" : b.want ? "wait" : "off"}"></i><b>${esc(boardLabel(b))}</b>${head}</span>
       <span class="l2">${row2.join("") || sm("&nbsp;")}</span><span class="l2">${row3.join("") || sm("&nbsp;")}</span></button>`;
   }).concat([...sites.values()].sort((a, b) => a.nr - b.nr).map((s) => {
     const age = (Date.now() - s.at) / 1000, fresh = age < SITE_STALE_S, p = sitePos(s.nr);
@@ -1928,7 +1944,7 @@ $("list").addEventListener("click", async (e) => {
     if (act === "-") delete tags[d.id]; else tags[d.id] = act;
     d.tag = act === "-" ? undefined : act;
     render();
-    if (!(await sendAll(`TAG ${d.id} ${act}`))) {
+    if (!(await saveTag(d.id, act))) {
       if (before.tag) tags[d.id] = before.tag; else delete tags[d.id];
       d.tag = before.dtag;
       const errs = [...boards.values()].filter((x) => x.lastErr).map((x) => `${boardLabel(x)}: ${x.lastErr}`).join("\n");
@@ -2054,7 +2070,9 @@ const fileStamp = (f) => `${dayKey(f.first)}_${hm(f.first).replace(":", "")}_${(
 function setHistMode(on) {
   $("histview").hidden = !on;
   $("list").hidden = on;
-  $("histbtn").textContent = on ? "◀ Lista dronów" : "📜 Historia";
+  $("tablive").classList.toggle("active", !on);
+  $("tabhist").classList.toggle("active", on);
+  for (const id of ["clearlist", "histreload", "histclear"]) if ($(id)) $(id).hidden = on;
   if (on) renderHist(); else hideTracks();
 }
 
@@ -2101,7 +2119,7 @@ async function renderHist() {
   for (const f of fl) {
     const model = droneModel(f.uid);
     const tag = f.uid ? tags[f.uid] : null;
-    h += `<div class="card ${tag || ""} ${histShown.has(f.id) ? "shown" : ""}">
+    h += `<div class="card ${tag || ""} ${histShown.has(f.id) ? "shown" : ""} ${histSel === f.id ? "sel" : ""}" data-hid="${esc(f.id)}" style="cursor:pointer">
       <div class="top"><div><div class="uid">${histShown.has(f.id) ? `<span class="tsw" style="background:${colorOf(f.id)}"></span>` : ""}${esc(flightName(f))}</div>
         ${names[f.uid] ? `<div style="color:var(--muted);font-size:12px">${esc(f.uid)}</div>` : ""}</div>${tagBadge(tag)}</div>
       ${model ? `<div style="margin-top:4px;color:var(--muted);font-size:13px">${esc(model)}</div>` : ""}
@@ -2257,7 +2275,8 @@ function exportFlights(fl, fmt, name) {
   RidHist.download(`${name}.${fmt}`, text, fmt === "kml" ? "application/vnd.google-earth.kml+xml" : "application/gpx+xml");
 }
 
-$("histbtn").addEventListener("click", () => setHistMode($("histview").hidden));
+$("tablive").addEventListener("click", () => setHistMode(false));
+$("tabhist").addEventListener("click", () => setHistMode(true));
 $("histview").addEventListener("change", async (e) => {
   if (e.target.id === "hday") { histDay = e.target.value; hideTracks(); renderHist(); }
   if (e.target.id === "hfile") {
@@ -2273,9 +2292,27 @@ $("histview").addEventListener("change", async (e) => {
     renderHist();
   }
 });
+let histSel = null;  // lot zaznaczony w historii (dotknięcie karty)
 $("histview").addEventListener("click", async (e) => {
   const b = e.target.closest("button");
-  if (!b) return;
+  if (!b) {
+    const card = e.target.closest(".card[data-hid]");
+    if (!card || e.target.closest("select, input, label, a")) return;
+    const f = histCache.find((x) => x.id === card.dataset.hid);
+    if (!f) return;
+    histSel = histSel === f.id ? null : f.id;
+    if (histSel && f.pts.length > 1) {
+      histShown.add(f.id);
+      await showTracks();
+      const m = await ensureMap();
+      if (m) { autoFit = false; m.fitBounds(f.pts.map((q) => [q[1], q[2]]), { padding: [40, 40], maxZoom: 17 }); }
+    } else if (histSel && f.pts.length === 1) {
+      const m = await ensureMap();
+      if (m) { autoFit = false; m.setView([f.pts[0][1], f.pts[0][2]], 16); }
+    }
+    renderHist();
+    return;
+  }
   const d = b.dataset, day = histCache.filter((f) => dayKey(f.first) === histDay && f.pts.length > 1);
   if (d.htrk) { if (histShown.has(d.htrk)) histShown.delete(d.htrk); else histShown.add(d.htrk); await showTracks(); renderHist(); }
   else if (d.hall) { day.forEach((f) => histShown.add(f.id)); await showTracks(); renderHist(); }
@@ -2286,10 +2323,10 @@ $("histview").addEventListener("click", async (e) => {
     if (live) live.tag = act === "-" ? undefined : act;
     renderHist();
     render();
-    if (!(await sendAll(`TAG ${uid} ${act}`))) {
+    if (!(await saveTag(uid, act))) {
       if (before) tags[uid] = before; else delete tags[uid];
       if (live) live.tag = before;
-      alert("Nie zapisano oznaczenia - połącz się z walizką (oznaczenia są zapisane w walizkach).");
+      alert(window.RID_SERVER ? "Nie zapisano oznaczenia - brak połączenia z serwerem." : "Nie zapisano oznaczenia - połącz się z walizką (oznaczenia są zapisane w walizkach).");
       renderHist();
       render();
     }
@@ -2347,7 +2384,11 @@ function serverConnect() {
   serverWs.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
-    if (!m.dev || typeof m.line !== "string") return;
+    if (typeof m.line !== "string") return;
+    if (!m.dev) {  // linia serwera (oznaczenia grupy)
+      onData({ buffer: "", status: null, tags: {} }, { target: { value: new TextEncoder().encode(m.line + "\n") } });
+      return;
+    }
     const b = serverBoard(m.dev);
     if (m.line.startsWith('{"online"')) {
       const on = JSON.parse(m.line).online;
