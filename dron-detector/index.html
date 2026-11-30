@@ -2091,6 +2091,10 @@ async function renderHist() {
         <span>punktów trasy <b>${f.pts.length}</b></span>
       </div>
       ${f.sid ? `<div style="margin-top:4px;font-size:13px">opis: <b>${esc(f.sid)}</b></div>` : ""}
+      ${f.uid ? `<div class="hact">
+        <button class="own ${tag === "own" ? "active" : ""}" data-htag="own" data-uid="${esc(f.uid)}">${tag === "own" ? "✓ " : ""}Swój</button>
+        <button class="foreign ${tag === "foreign" ? "active" : ""}" data-htag="foreign" data-uid="${esc(f.uid)}">${tag === "foreign" ? "✓ " : ""}Obcy</button>
+        ${tag ? `<button data-htag="-" data-uid="${esc(f.uid)}">Usuń oznaczenie</button>` : ""}</div>` : ""}
       <div class="hact">${f.pts.length > 1 ? `<button data-hplay="${esc(f.id)}" title="Odtwórz lot na mapie">▶ Odtwórz</button><button data-htrk="${esc(f.id)}">${histShown.has(f.id) ? "Ukryj trasę" : "Trasa na mapie"}</button>
         <button data-hkml="${esc(f.id)}">KML</button><button data-hgpx="${esc(f.id)}">GPX</button>` : `<small style="color:var(--muted)">${f.pts.length ? "jedna pozycja - za mało na trasę" : "bez pozycji - tylko odbiór sygnału"}</small>`}
         ${!srv ? `<button data-hdel="${esc(f.id)}" class="foreign">Usuń</button>`
@@ -2253,6 +2257,20 @@ $("histview").addEventListener("click", async (e) => {
   if (d.htrk) { if (histShown.has(d.htrk)) histShown.delete(d.htrk); else histShown.add(d.htrk); await showTracks(); renderHist(); }
   else if (d.hall) { day.forEach((f) => histShown.add(f.id)); await showTracks(); renderHist(); }
   else if (d.hplay) startReplay(histCache.find((x) => x.id === d.hplay));
+  else if (d.htag) {  // oznaczenie jak na liście na żywo: zapis w walizkach, widoczne wszędzie
+    const uid = d.uid, act = d.htag, live = drones.get(uid), before = tags[uid];
+    if (act === "-") delete tags[uid]; else tags[uid] = act;
+    if (live) live.tag = act === "-" ? undefined : act;
+    renderHist();
+    render();
+    if (!(await sendAll(`TAG ${uid} ${act}`))) {
+      if (before) tags[uid] = before; else delete tags[uid];
+      if (live) live.tag = before;
+      alert("Nie zapisano oznaczenia - połącz się z walizką (oznaczenia są zapisane w walizkach).");
+      renderHist();
+      render();
+    }
+  }
   else if (d.hhide) { hideTracks(); renderHist(); }
   else if (d.hkml || d.hgpx) { const f = histCache.find((x) => x.id === (d.hkml || d.hgpx)); if (f) exportFlights([f], d.hkml ? "kml" : "gpx", `dron_${fileStamp(f)}`); }
   else if (d.hexp) exportFlights(day, d.hexp, `drony_${histDay}`);
