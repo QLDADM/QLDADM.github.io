@@ -169,6 +169,8 @@
   .trafinfo { background: rgba(15, 20, 25, .85); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px;
     font-size: 12px; line-height: 1.5; }
   .trafinfo small { color: var(--muted); }
+  .trafnote { max-width: 220px; margin-top: 6px; padding-top: 6px; border-top: 1px solid #ddd; font-size: 11px; line-height: 1.35; color: #666; }
+  .trafnote #trafnote-st { margin-top: 4px; font-weight: 600; color: #333; }
   .leaflet-tooltip.trlbl { font-size: 11px; padding: 1px 4px; }
   .tsw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid #000; }
   #replay { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1000; background: rgba(15, 20, 25, .93);
@@ -1447,7 +1449,15 @@ async function ensureMap() {
     trafficInfo.addTo(map);
     trafficInfoUpdate();
   }
-  L.control.layers(bases, overlays, { position: "topright" }).addTo(map);
+  const layersCtl = L.control.layers(bases, overlays, { position: "topright" }).addTo(map);
+  if (overlays) {  // opis pod warstwami ruchu: zużycie limitu zapytań
+    const note = L.DomUtil.create("div", "trafnote");
+    note.innerHTML = 'Włączona warstwa ADS-B zużywa limit zapytań serwera do adsb.lol (500 na dobę). Serwer pyta tylko, gdy strona '
+      + 'z włączoną warstwą jest otwarta i widoczna - wyłącz warstwę, gdy jej nie potrzebujesz. Dane poglądowe, nie do nawigacji.'
+      + '<div id="trafnote-st"></div>';
+    layersCtl.getContainer().querySelector(".leaflet-control-layers-list").appendChild(note);
+    trafficInfoUpdate();
+  }
   map.on("baselayerchange", (e) => store.set("rid-base", e.name));
   map.on("dragstart", () => { autoFit = false; });  // użytkownik przesuwa mapę - nie przeskakujemy
   map.on("zoomstart", () => { if (!autoFitting) autoFit = false; });  // użytkownik przybliża / oddala - też zostawiamy jego widok
@@ -1484,6 +1494,13 @@ function trafficInfoUpdate() {
   const parts = [];
   if (trafficOn.has("adsb")) parts.push(`✈ ADS-B ${n("adsb")}${a?.every ? ` · co ${a.every} s` : ""}${a?.remaining != null ? ` · limit ${a.remaining}` : ""}${a?.err ? " · błąd" : ""} <small>(adsb.lol)</small>`);
   if (trafficOn.has("ogn")) parts.push(`🪂 OGN ${n("ogn")} <small>(glidernet.org)</small>`);
+  const st = $("trafnote-st");  // stan limitu w opisie pod warstwami
+  if (st) {
+    const low = a?.remaining != null && a.remaining < 50;
+    st.textContent = trafficOn.has("adsb") && a?.remaining != null
+      ? `pozostało zapytań: ${a.remaining}${a.every ? ` · odświeżanie co ${a.every} s` : ""}${low ? " · limit się kończy - odświeżanie rzadsze" : ""}` : "";
+    st.style.color = low ? "#c86400" : "";
+  }
   if (parts.length && !serverAntPos()) parts.push('<span style="color:var(--warn)">ustaw pozycję walizki (📍), żeby widzieć ruch w okolicy</span>');
   el.innerHTML = parts.join("<br>");
   el.style.display = parts.length ? "" : "none";
