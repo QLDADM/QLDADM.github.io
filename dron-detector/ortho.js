@@ -108,7 +108,7 @@ const RidOrtho = (() => {
     return [w, s, e, n];
   }
   // dla każdego piksela wyniku: kolumna i wiersz w pliku (z siatki punktów kontrolnych - szybko i dokładnie dla zdjęć z drona)
-  function reproject(src, cv, max, alloc, visit) {
+  async function reproject(src, cv, max, alloc, visit, onFrac) {
     const box = geoBox(src, cv), [w, s, e, n] = box;
     const kx = Math.cos(((s + n) / 2) * Math.PI / 180), aspect = ((e - w) * kx) / (n - s);
     const side = Math.min(max, Math.round(Math.max(src.w, src.h) * 1.05));
@@ -121,6 +121,7 @@ const RidOrtho = (() => {
       rr[j * (G + 1) + i] = (y - src.y0) / src.dy - 0.5;
     }
     for (let py = 0; py < oh; py++) {
+      if (py % 64 === 0) { onFrac?.(py / oh); await breath(); }  // przerwa dla strony (pasek postępu, przycisk Przerwij)
       const v = ((py + 0.5) / oh) * G, j = Math.min(G - 1, Math.floor(v)), fv = v - j;
       for (let px = 0; px < ow; px++) {
         const u = ((px + 0.5) / ow) * G, i = Math.min(G - 1, Math.floor(u)), fu = u - i, a = j * (G + 1) + i, b = a + G + 1;
@@ -131,6 +132,38 @@ const RidOrtho = (() => {
     }
     return { w: ow, h: oh, bbox: box };
   }
+
+  // ---- postęp i przerywanie wczytywania
+  let stopAsked = false, folderStop = false;
+  async function breath() {
+    await new Promise((r) => setTimeout(r, 0));
+    if (stopAsked) throw new Error("przerwano");
+  }
+  // etap wczytywania: część [a, b] całego paska
+  const part = (progress, label, a, b) => (f) => progress?.(label, a + (b - a) * Math.max(0, Math.min(1, f)));
+  // GeoTIFF czytany pasami (geotiff.js nie podaje postępu) - po każdym pasie postęp i przerwa
+  async function readStrips(img, tw, th, read, onFrac) {
+    const W = img.getWidth(), H = img.getHeight(), N = Math.max(1, Math.min(40, Math.floor(th / 16)));
+    let out = null, ch = 0;
+    for (let i = 0; i < N; i++) {
+      const r0 = Math.round((i * th) / N), r1 = Math.round(((i + 1) * th) / N);
+      if (r1 <= r0) continue;
+      const y0 = Math.min(H - 1, Math.round((r0 * H) / th)), y1 = Math.max(y0 + 1, Math.min(H, Math.round((r1 * H) / th)));
+      const piece = await read({ window: [0, y0, W, y1], width: tw, height: r1 - r0 });
+      if (!out) { ch = Math.round(piece.length / (tw * (r1 - r0))); out = new piece.constructor(tw * th * ch); }
+      out.set(piece, r0 * tw * ch);
+      onFrac((i + 1) / N);
+      await breath();
+    }
+    return out;
+  }
+  const readText = (file, onFrac) => new Promise((ok, bad) => {
+    const fr = new FileReader();
+    fr.onprogress = (e) => { if (e.lengthComputable) onFrac(e.loaded / e.total); };
+    fr.onload = () => ok(fr.result);
+    fr.onerror = () => bad(fr.error || new Error("nie udało się odczytać pliku"));
+    fr.readAsText(file);
+  });
 
   // ---- GeoTIFF: obraz o rozmiarze najbliższym docelowemu (podglądy w pliku - duże zdjęcia czytane szybko)
   async function tiffSource(file, max) {
@@ -154,35 +187,38 @@ const RidOrtho = (() => {
 
   // ---- ortofotomapa
   async function addOrtho(file, progress) {
+    stopAsked = false;
+    progress?.("Pobieram bibliotekę do odczytu…", 0);
     await loadLibs();
-    progress?.(`Czytam ${file.name}…`);
+    progress?.(`Czytam ${file.name}…`, 0.02);
     const t = await tiffSource(file, ORTHO_MAX), cv = converter(t.code), { w: sw, h: sh } = t.src;
-    const rgb = await t.img.readRGB({ width: sw, height: sh, interleave: true, enableAlpha: true });
+    const rgb = await readStrips(t.img, sw, sh, (o) => t.img.readRGB({ ...o, interleave: true, enableAlpha: true }),
+      part(progress, `Czytam ${file.name}`, 0.02, 0.7));
     const ch = Math.round(rgb.length / (sw * sh)), nd = t.nodata;
-    progress?.("Przeliczam położenie…");
     let out = null, alpha = false;
-    const res = reproject(t.src, cv, ORTHO_MAX, (w, h) => { out = new Uint8ClampedArray(w * h * 4); }, (o, c, r) => {
+    const res = await reproject(t.src, cv, ORTHO_MAX, (w, h) => { out = new Uint8ClampedArray(w * h * 4); }, (o, c, r) => {
       const ci = Math.round(c), ri = Math.round(r);
       if (ci < 0 || ri < 0 || ci >= sw || ri >= sh) { alpha = true; return; }
       const s = (ri * sw + ci) * ch;
       if ((ch === 4 && rgb[s + 3] === 0) || (nd != null && rgb[s] === nd && rgb[s + 1] === nd && rgb[s + 2] === nd)) { alpha = true; return; }
       const d = o * 4;
       out[d] = rgb[s]; out[d + 1] = rgb[s + 1]; out[d + 2] = rgb[s + 2]; out[d + 3] = 255;
-    });
-    progress?.("Zapisuję…");
+    }, part(progress, "Przeliczam położenie", 0.7, 0.92));
+    progress?.("Zapisuję w przeglądarce…", 0.95);
     const cvs = canvas(res.w, res.h);
     cvs.getContext("2d").putImageData(new ImageData(out, res.w, res.h), 0, 0);
     const blob = await toBlob(cvs, alpha ? "image/png" : "image/jpeg");
     const it = { id: "o" + Date.now(), kind: "ortho", name: file.name, created: Date.now(), on: true, bbox: res.bbox, blob,
       info: `${crsName(t.code)} · ${res.w}×${res.h} px` };
     await save(it);
+    progress?.("Gotowe", 1);
     items.push(it);
     changed();
     return it;
   }
 
   // ---- model pokrycia terenu (NMPT / DSM)
-  function parseAsc(text) {
+  async function parseAsc(text, onFrac) {
     const head = {};
     let pos = 0;
     for (;;) {  // nagłówek: ncols, nrows, xllcorner/xllcenter, yllcorner/yllcenter, cellsize, nodata_value
@@ -198,6 +234,7 @@ const RidOrtho = (() => {
     const data = new Float32Array(W * H), nd = head.nodata_value;
     let i = 0, num = "";
     for (let p = pos; p <= text.length && i < W * H; p++) {
+      if ((p & 0x1fffff) === 0) { onFrac?.(p / text.length); await breath(); }
       const ch = p < text.length ? text.charCodeAt(p) : 32;
       if (ch === 32 || ch === 10 || ch === 13 || ch === 9) {
         if (num) { const v = parseFloat(num); data[i++] = v === nd ? NaN : v; num = ""; }
@@ -208,11 +245,13 @@ const RidOrtho = (() => {
   async function dsmSource(files, progress) {
     const main = files.find((f) => /\.(tiff?|asc)$/i.test(f.name));
     if (!main) throw new Error("wybierz plik .tif / .tiff albo .asc");
-    progress?.(`Czytam ${main.name}…`);
+    progress?.(`Czytam ${main.name}…`, 0.02);
     if (/\.asc$/i.test(main.name)) {
       const prjFile = files.find((f) => /\.prj$/i.test(f.name) && f.name.replace(/\.[^.]+$/, "") === main.name.replace(/\.[^.]+$/, ""))
         || files.find((f) => /\.prj$/i.test(f.name));
-      const a = parseAsc(await main.text()), code = guessCrs(a.x0, a.y0, prjFile ? await prjFile.text() : null);
+      const text = await readText(main, part(progress, `Czytam ${main.name}`, 0.02, 0.35));
+      await breath();
+      const a = await parseAsc(text, part(progress, "Odczytuję wysokości", 0.35, 0.65)), code = guessCrs(a.x0, a.y0, prjFile ? await prjFile.text() : null);
       // zmniejszenie do DSM_MAX (najbliższy piksel)
       const k = Math.min(1, DSM_MAX / Math.max(a.W, a.H)), w = Math.round(a.W * k), h = Math.round(a.H * k);
       let data = a.data;
@@ -223,23 +262,27 @@ const RidOrtho = (() => {
       return { name: main.name, code, data, src: { w, h, x0: a.x0, y0: a.y0, dx: (a.rx * a.W) / w, dy: (a.ry * a.H) / h } };
     }
     const t = await tiffSource(main, DSM_MAX);
-    const r = await t.img.readRasters({ samples: [0], width: t.src.w, height: t.src.h, interleave: true });
+    const r = await readStrips(t.img, t.src.w, t.src.h, (o) => t.img.readRasters({ ...o, samples: [0], interleave: true }),
+      part(progress, `Czytam ${main.name}`, 0.02, 0.65));
     const data = new Float32Array(r.length), nd = t.nodata;
     for (let i = 0; i < r.length; i++) { const v = r[i]; data[i] = (nd != null && v === nd) || v < -1000 || v > 9000 ? NaN : v; }
     return { name: main.name, code: t.code, data, src: t.src };
   }
   async function addDsm(files, progress) {
+    stopAsked = false;
+    progress?.("Pobieram bibliotekę do odczytu…", 0);
     await loadLibs();
     const d = await dsmSource(files, progress), cv = converter(d.code), { w: sw, h: sh } = d.src;
-    progress?.("Przeliczam położenie…");
     let out = null;
-    const res = reproject(d.src, cv, DSM_MAX, (w, h) => { out = new Float32Array(w * h); }, (o, c, r) => { out[o] = bilinear(d.data, sw, sh, c, r); });
-    progress?.("Dopasowuję wysokości do terenu…");
-    const shift = await alignShift(out, res.w, res.h, res.bbox);
+    const res = await reproject(d.src, cv, DSM_MAX, (w, h) => { out = new Float32Array(w * h); }, (o, c, r) => { out[o] = bilinear(d.data, sw, sh, c, r); },
+      part(progress, "Przeliczam położenie", 0.65, 0.88));
+    const shift = await alignShift(out, res.w, res.h, res.bbox, part(progress, "Dopasowuję wysokości do terenu", 0.88, 0.96));
+    progress?.("Zapisuję w przeglądarce…", 0.97);
     if (shift) for (let i = 0; i < out.length; i++) out[i] -= shift;
     const it = { id: "m" + Date.now(), kind: "dsm", name: d.name, created: Date.now(), on: true, bbox: res.bbox, w: res.w, h: res.h, data: out,
       info: `${crsName(d.code)} · ${res.w}×${res.h}${shift ? ` · wysokości przesunięte o ${shift > 0 ? "−" : "+"}${Math.abs(shift).toFixed(1)} m do terenu` : ""}` };
     await save(it);
+    progress?.("Gotowe", 1);
     items.push(it);
     version++;
     changed();
@@ -257,13 +300,15 @@ const RidOrtho = (() => {
   }
   // programy do zdjęć z drona zapisują często wysokości nad elipsoidą (w Polsce ok. 30-45 m więcej niż nad poziomem morza):
   // porównanie z terenem Terrarium - najniższe różnice to ziemia (budynki i drzewa są wyżej); przesunięcie, gdy > 1,5 m
-  async function alignShift(data, w, h, [W, S, E, N]) {
+  async function alignShift(data, w, h, [W, S, E, N], onFrac) {
     let z = 14;
     while (z > 8 && (lon2x(E, z) - lon2x(W, z) + 1) * (lat2y(S, z) - lat2y(N, z) + 1) > 9) z--;
-    const diffs = [];
+    const diffs = [], all = (lon2x(E, z) - lon2x(W, z) + 1) * (lat2y(S, z) - lat2y(N, z) + 1);
+    let done = 0;
     try {
       for (let ty = lat2y(N, z); ty <= lat2y(S, z); ty++) for (let tx = lon2x(W, z); tx <= lon2x(E, z); tx++) {
         const t = await terrarium(z, tx, ty);
+        onFrac?.(++done / all);
         for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) {
           const lon = W + ((i + 0.5) / 40) * (E - W), lat = N - ((j + 0.5) / 40) * (N - S);
           const px = (lonF(lon, z) - tx) * 256, py = (latF(lat, z) - ty) * 256;
@@ -277,6 +322,61 @@ const RidOrtho = (() => {
     diffs.sort((a, b) => a - b);
     const p = diffs[Math.floor(diffs.length * 0.1)];
     return Math.abs(p) > 1.5 ? Math.round(p * 10) / 10 : 0;
+  }
+
+  // ---- cały folder (wynik WebODM / Pix4D / DJI Terra, arkusze NMPT z Geoportalu): pliki rozpoznawane same -
+  // kolorowy GeoTIFF = ortofotomapa, jednokanałowy GeoTIFF i ASC = model pokrycia; pomijane: model samego gruntu
+  // (DTM / NMT - bez budynków i drzew), maski, kopie „.original”, pliki bez położenia na mapie
+  async function addFolder(files, progress) {
+    folderStop = false;
+    const path = (f) => f.webkitRelativePath || f.name;
+    const ground = (n) => /(^|[^a-z])(dtm|nmt)([^a-z]|$)/i.test(n) && !/nmpt|dsm/i.test(n);
+    const all = [...files], skipped = [], jobs = [];
+    const cand = all.filter((f) => /\.(tiff?|asc)$/i.test(f.name));
+    if (!cand.length) throw new Error("w folderze nie ma plików .tif / .tiff ani .asc");
+    progress?.("Pobieram bibliotekę do odczytu…", 0);
+    await loadLibs();
+    for (const [i, f] of cand.entries()) {
+      progress?.(`Sprawdzam pliki ${i + 1}/${cand.length}`, (0.05 * i) / cand.length);
+      const n = path(f);
+      if (ground(n)) { skipped.push(`${f.name} (model gruntu bez budynków)`); continue; }
+      if (/mask|\.original\./i.test(f.name)) { skipped.push(`${f.name} (plik pomocniczy)`); continue; }
+      if (/\.asc$/i.test(f.name)) {
+        const base = f.name.replace(/\.[^.]+$/, ""), prj = all.find((x) => /\.prj$/i.test(x.name) && x.name.replace(/\.[^.]+$/, "") === base);
+        jobs.push({ kind: "dsm", arg: prj ? [f, prj] : [f], name: f.name });
+        continue;
+      }
+      try {
+        const img = await (await window.GeoTIFF.fromBlob(f)).getImage(), k = img.getGeoKeys() || {}, fd = img.fileDirectory;
+        if (!(k.ProjectedCSTypeGeoKey || k.GeographicTypeGeoKey)) { skipped.push(`${f.name} (bez położenia na mapie)`); continue; }
+        if (img.getWidth() < 64 || img.getHeight() < 64) { skipped.push(`${f.name} (za mały)`); continue; }
+        const spp = img.getSamplesPerPixel(), bits = (fd.BitsPerSample || [8])[0], ph = fd.PhotometricInterpretation;
+        if (spp >= 3 || ph === 2 || ph === 3 || ph === 6 || (spp <= 2 && bits === 8 && (fd.SampleFormat || [1])[0] === 1)) jobs.push({ kind: "ortho", arg: f, name: f.name });
+        else jobs.push({ kind: "dsm", arg: [f], name: f.name });
+      } catch { skipped.push(`${f.name} (nie da się odczytać)`); }
+    }
+    if (!jobs.length) throw new Error(`nie znaleziono ortofotomapy ani modelu pokrycia${skipped.length ? ` (pominięte: ${skipped.join(", ")})` : ""}`);
+    jobs.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "ortho" ? -1 : 1));  // najpierw zdjęcia, potem modele
+    const done = [];
+    let box = null;
+    for (const [i, j] of jobs.entries()) {
+      if (folderStop) throw new Error("przerwano");
+      const lead = `${i + 1}/${jobs.length} ${j.name}`, a = 0.05 + (0.95 * i) / jobs.length, b = 0.05 + (0.95 * (i + 1)) / jobs.length;
+      const p = (t, f) => progress?.(`${lead} · ${t}`, a + (b - a) * (f ?? 0));
+      try {
+        const it = await (j.kind === "ortho" ? addOrtho(j.arg, p) : addDsm(j.arg, p));
+        done.push(it);
+        box = box ? [Math.min(box[0], it.bbox[0]), Math.min(box[1], it.bbox[1]), Math.max(box[2], it.bbox[2]), Math.max(box[3], it.bbox[3])] : it.bbox.slice();
+      } catch (e) {
+        if (e?.message === "przerwano") throw e;
+        skipped.push(`${j.name} (${e.message || e})`);
+      }
+    }
+    if (!done.length) throw new Error(`żaden plik się nie wczytał: ${skipped.join(", ")}`);
+    const no = done.filter((x) => x.kind === "ortho").length, nm = done.length - no;
+    const dir = (all[0].webkitRelativePath || "").split("/")[0] || "folder";
+    return { name: dir, bbox: box, msg: `Wczytano z folderu „${dir}”: ${no ? `${no} ${no === 1 ? "ortofotomapa" : "ortofotomapy"}` : ""}${no && nm ? ", " : ""}${
+      nm ? `${nm} ${nm === 1 ? "model budynków i drzew" : "modele budynków i drzew"}` : ""}.${skipped.length ? ` Pominięte: ${skipped.join(", ")}.` : ""}` };
   }
 
   // ---- kafelki
@@ -362,7 +462,8 @@ const RidOrtho = (() => {
   }
 
   return {
-    init, addOrtho, addDsm, demTile,
+    init, addOrtho, addDsm, addFolder, demTile,
+    stop() { stopAsked = true; folderStop = true; },  // przerwanie wczytywania (przycisk „Przerwij”)
     onChange(f) { changed = f; },
     list: () => items.map(({ id, kind, name, on, bbox, info, created }) => ({ id, kind, name, on, bbox, info, created })),
     async toggle(id, on) { const it = items.find((x) => x.id === id); if (!it) return; it.on = on; if (it.kind === "dsm") version++; changed(); await save(it); },

@@ -266,6 +266,9 @@
     white-space: normal; text-align: center; line-height: 1.3; }
   .maptb .map-menu { z-index: 20; background: var(--bg-elev); }  /* otwarte menu nad drugim wierszem paska (zawinięte przyciski), pełne tło */
   #orthomenu { overflow-x: hidden; }
+  .oprog { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .oprog-bar { flex: 1; height: 8px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); overflow: hidden; }
+  .oprog-bar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
   #orthost { font-size: 12px; color: var(--accent); min-height: 0; }
   #orthost.err { color: var(--bad); }
   .antrow { display: flex; gap: 8px; align-items: flex-start; text-align: left; width: 100%; padding: 6px 8px; font-size: 13px; line-height: 1.35;
@@ -1746,9 +1749,10 @@ async function ensureMap() {
   // (budynki i drzewa w widoku 3D) - pliki czyta i przechowuje ortho.js, tylko w tej przeglądarce
   const orthoMenu = $("orthomenu"), orthoBtn = $("orthobtn"), orthoLayers = new Map();
   map.createPane("ortho").style.zIndex = 250;  // nad mapą bazową, pod trasami i dronami
-  let orthoBusy = false, orthoMsg = "", orthoErr = false;
+  let orthoBusy = false, orthoMsg = "", orthoErr = false, orthoFrac = 0;
   const fileIn = (accept, multi) => { const i = document.createElement("input"); i.type = "file"; i.accept = accept; i.multiple = multi; i.hidden = true; document.body.appendChild(i); return i; };
-  const orthoFile = fileIn(".tif,.tiff", false), dsmFile = fileIn(".tif,.tiff,.asc,.prj", true);
+  const orthoFile = fileIn(".tif,.tiff", false), dsmFile = fileIn(".tif,.tiff,.asc,.prj", true), dirFile = fileIn("", true);
+  dirFile.webkitdirectory = true;  // wybór całego folderu
   const drawOrtho2d = () => {
     const want = new Map(RidOrtho.orthos().map((o) => [o.id, o]));
     for (const [id, l] of orthoLayers) if (!want.has(id)) { map.removeLayer(l); orthoLayers.delete(id); }
@@ -1769,18 +1773,30 @@ async function ensureMap() {
         <button class="btn obtn" data-ofly="${o.id}" title="Pokaż na mapie">Pokaż</button><button class="btn obtn" data-odel="${o.id}" title="Usuń z tej przeglądarki">✕</button></div>`).join("")
         : '<div class="trafnote" style="border:0;margin:0">Nic nie wczytano.</div>'}
       <div class="oadd"><button class="btn" id="orthoadd" ${dis}><span>+ Ortofotomapa</span><small>zdjęcie GeoTIFF</small></button>
-        <button class="btn" id="dsmadd" ${dis}><span>+ Budynki i drzewa 3D</span><small>model NMPT / DSM: GeoTIFF albo ASC</small></button></div>
+        <button class="btn" id="dsmadd" ${dis}><span>+ Budynki i drzewa 3D</span><small>model NMPT / DSM: GeoTIFF albo ASC</small></button>
+        <button class="btn" id="diradd" ${dis}><span>+ Cały folder</span><small>sam znajdzie zdjęcie i model (WebODM, Pix4D, DJI Terra, Geoportal)</small></button></div>
+      ${orthoBusy ? `<div class="oprog"><div class="oprog-bar"><i id="orthobar" style="width:${Math.round(orthoFrac * 100)}%"></i></div>
+        <button class="btn obtn" id="orthostop" title="Przerwij wczytywanie">Przerwij</button></div>` : ""}
       <div id="orthost" class="${orthoErr ? "err" : ""}">${esc(orthoMsg)}</div>`;
   };
   const setOrthoOpen = (on) => { orthoMenu.hidden = !on; orthoBtn.setAttribute("aria-expanded", on ? "true" : "false"); if (on) { setAntOpen(false); paintOrtho(); } };
   const showBox = ([w, s, e, n]) => { autoFit = false; map.fitBounds([[s, w], [n, e]], { maxZoom: 18 }); RidMap3d.fitBounds([w, s, e, n]); };
   const orthoRun = async (fn, arg) => {
-    orthoBusy = true; orthoErr = false; orthoMsg = "Wczytuję…"; paintOrtho();
+    orthoBusy = true; orthoErr = false; orthoMsg = "Wczytuję…"; orthoFrac = 0; paintOrtho();
     try {
-      const it = await fn(arg, (t) => { orthoMsg = t; const st = $("orthost"); if (st) st.textContent = t; });
-      orthoMsg = `Wczytano: ${it.name}`;
+      const it = await fn(arg, (t, f) => {  // napis etapu i postęp całości 0-1
+        if (f != null) orthoFrac = f;
+        orthoMsg = `${t} · ${Math.round(orthoFrac * 100)}%`;
+        const st = $("orthost"), bar = $("orthobar");
+        if (st) st.textContent = orthoMsg;
+        if (bar) bar.style.width = `${Math.round(orthoFrac * 100)}%`;
+      });
+      orthoMsg = it.msg || `Wczytano: ${it.name}`;
       showBox(it.bbox);
-    } catch (e) { orthoErr = true; orthoMsg = `Nie udało się wczytać: ${e.message || e}`; }
+    } catch (e) {
+      orthoErr = true;
+      orthoMsg = e?.message === "przerwano" ? "Wczytywanie przerwane." : `Nie udało się wczytać: ${e.message || e}`;
+    }
     orthoBusy = false;
     if (!orthoMenu.hidden) paintOrtho();
   };
@@ -1789,8 +1805,10 @@ async function ensureMap() {
     const t = e.target.closest("button");  // kliknięcie w napis na przycisku (span / small) - liczy się przycisk
     if (!t) return;
     if (t.id === "orthoinfo") { $("orthoinfobox").hidden = !$("orthoinfobox").hidden; return; }
+    if (t.id === "orthostop") { RidOrtho.stop(); t.disabled = true; t.textContent = "Przerywam…"; return; }
     if (t.id === "orthoadd") { orthoFile.value = ""; orthoFile.click(); return; }
     if (t.id === "dsmadd") { dsmFile.value = ""; dsmFile.click(); return; }
+    if (t.id === "diradd") { dirFile.value = ""; dirFile.click(); return; }
     const o = RidOrtho.list().find((x) => x.id === (t.dataset.ofly || t.dataset.odel));
     if (o && t.dataset.ofly) showBox(o.bbox);
     if (o && t.dataset.odel && confirm(`Usunąć „${o.name}” z tej przeglądarki?`)) RidOrtho.remove(o.id);
@@ -1798,6 +1816,7 @@ async function ensureMap() {
   orthoMenu.addEventListener("change", (e) => { if (e.target.dataset.oon) RidOrtho.toggle(e.target.dataset.oon, e.target.checked); });
   orthoFile.addEventListener("change", () => { if (orthoFile.files[0]) orthoRun(RidOrtho.addOrtho, orthoFile.files[0]); });
   dsmFile.addEventListener("change", () => { if (dsmFile.files.length) orthoRun(RidOrtho.addDsm, [...dsmFile.files]); });
+  dirFile.addEventListener("change", () => { if (dirFile.files.length) orthoRun(RidOrtho.addFolder, [...dirFile.files]); });
   document.addEventListener("pointerdown", (e) => { if (!orthoMenu.hidden && !e.target.closest("#orthomenu, #orthobtn")) setOrthoOpen(false); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !orthoMenu.hidden) setOrthoOpen(false); });
   RidOrtho.onChange(() => {
