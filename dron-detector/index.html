@@ -210,6 +210,12 @@
     display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: rgba(15, 21, 28, .96); color: var(--text);
     border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow); font-size: 13px; cursor: default; }
   .map-menu[hidden] { display: none; }
+  .antrow { display: flex; gap: 8px; align-items: flex-start; text-align: left; width: 100%; padding: 6px 8px; font-size: 13px; line-height: 1.35;
+    background: transparent; border: 1px solid transparent; border-radius: 5px; color: var(--text); cursor: pointer; }
+  .antrow:hover:not(:disabled) { background: var(--panel2); border-color: var(--line-strong); }
+  .antrow.active { border-color: var(--accent); }
+  .antrow small { color: var(--muted); }
+  .antrow .antdot { color: var(--accent); width: 12px; flex: none; }
   .layer-row { display: flex; align-items: center; gap: 6px; min-height: 24px; }
   .layers-menu-head { justify-content: space-between; padding-bottom: 5px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
   .switch-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
@@ -315,6 +321,7 @@
   .sicon { background: #0a0e13; color: #fff; border: 2px solid var(--accent); border-radius: 6px; text-align: center;
     font: 700 11px/18px ui-monospace, Consolas, monospace; box-shadow: 0 0 3px #000; }
   .sicon.off { border-color: var(--bad); color: var(--muted); }
+  .sicon.other { border-color: var(--line-strong); opacity: .75; }
   .est { margin-top: 6px; color: #ff9d2e; }
   #lokinfo { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
   #lokinfo:empty { display: none; }
@@ -929,9 +936,8 @@ function refName() {
   if (!a) return null;
   if (a.src === "me" || a.src === "tablet") return { short: "ode mnie", long: "od Twojej pozycji (" + (manualMe ? "ustawionej ręcznie" : "GPS tego urządzenia") + ")" };
   if (window.RID_SERVER) {
-    const id = Object.keys(serverPos).find((k) => serverPos[k] && serverPos[k].lat != null);
-    const dev = (serverMe?.devices || []).find((d) => d.id === id);
-    return { short: "od anteny", long: `od anteny walizki <b>${esc(dev?.name || id || "")}</b>` };
+    const id = serverAntId();
+    return { short: "od anteny", long: `od anteny walizki <b>${esc(srvDevName(id) || id || "")}</b>` };
   }
   return { short: "od anteny", long: "od anteny walizki 1" };
 }
@@ -956,19 +962,36 @@ document.addEventListener("click", (e) => {
 });
 const antSet = () => (window.RID_SERVER ? !!serverAntPos() : siteManual[1]?.lat !== undefined);
 const serverPos = {};  // tryb serwera: walizka -> {lat, lon} (pozycja anteny z serwera)
-const serverAntPos = () => Object.values(serverPos).find((q) => q && q.lat != null) || null;
-async function saveServerPos(lat, lon) {  // wszystkie walizki widoczne na tej stronie (zwykle jedna)
-  for (const b of boards.values()) {
-    if (!b.server) continue;
-    serverPos[b.device.name] = lat == null ? null : { lat, lon };
-    await fetch(`/api/devices/${encodeURIComponent(b.device.name)}/pos`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lat, lon }) }).catch(() => {});
-  }
+// kilka walizek: wybrana (przycisk „📡 Antena” na mapie) jest punktem odniesienia i to jej zapisuje się pozycję anteny
+let refDev = store.get("refDev", null);
+const srvDevs = () => [...boards.values()].filter((b) => b.server).map((b) => b.device.name);
+const srvDevName = (id) => (serverMe?.devices || []).find((d) => d.id === id)?.name || "";
+const hasPos = (id) => serverPos[id] && serverPos[id].lat != null;
+const selDev = () => { const l = srvDevs(); return l.includes(refDev) ? refDev : l.find(hasPos) || l[0] || null; };
+const serverAntId = () => { const s = selDev(); return s && hasPos(s) ? s : Object.keys(serverPos).find(hasPos) || null; };
+const serverAntPos = () => { const id = serverAntId(); return id ? serverPos[id] : null; };
+async function saveServerPos(lat, lon, dev) {  // tylko jedna walizka: wskazana (znacznik na mapie) albo wybrana; wcześniej wszystkie naraz
+  const id = dev || selDev();
+  if (!id) return;
+  serverPos[id] = lat == null ? null : { lat, lon };
+  await fetch(`/api/devices/${encodeURIComponent(id)}/pos`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lat, lon }) }).catch(() => {});
 }
 function sitePositions() {
   const out = {};
   for (const nr of [1, ...sites.keys()]) { const p = sitePos(nr); if (p) out[nr] = p; }
   return out;
+}
+
+// anteny do przycisku „📡 Antena”: walizki z serwera albo walizki sieci LoRa (bez tabletu)
+function antList() {
+  if (window.RID_SERVER) {
+    const sel = serverAntId() || selDev();
+    return srvDevs().map((id) => ({ key: id, name: srvDevName(id) || id, sub: srvDevName(id) ? id : "", lat: hasPos(id) ? serverPos[id].lat : null,
+      lon: hasPos(id) ? serverPos[id].lon : null, sel: id === sel }));
+  }
+  return Object.entries(sitePositions()).filter(([, p]) => p.src !== "tablet")
+    .map(([nr, p]) => ({ key: nr, name: Number(nr) === 1 ? "Antena (walizka 1)" : `Walizka ${nr}`, sub: "", lat: p.lat, lon: p.lon, sel: Number(nr) === 1 }));
 }
 
 let renderTimer = null;
@@ -1441,6 +1464,7 @@ let autoFitting = false;  // zmiana widoku przez samo dopasowanie - nie liczy si
 let picking = false, pickSite = null;  // 📍: czekamy na kliknięcie mapy - moja pozycja albo walizki pickSite
 const estLayers = new Map();  // klucz drona -> {img, mark} - obszar położenia z sygnału
 const siteLayers = new Map(); // numer walizki -> znacznik
+const srvAntLayers = new Map(); // tryb serwera: pozostałe (niewybrane) walizki -> szary znacznik anteny
 const bandsBy = new Map();    // walizka (1 = płytki tego tabletu) -> pasmo (2G4, 5G) -> {c, r, p, at, from, board}
 const mapLayers = new Map();  // klucz drona -> {drone, op, link, track}
 let meMarker = null, meCircle = null;
@@ -1545,7 +1569,10 @@ async function ensureMap() {
   const tb = L.control({ position: "topright" });
   tb.onAdd = () => {
     const d = L.DomUtil.create("div", "maptb");
-    d.innerHTML = `<select id="basesel" aria-label="Mapa bazowa" title="Mapa bazowa">${Object.keys(bases).map((n) =>
+    d.innerHTML = `<button class="btn" id="mebtn" title="Pokaż na mapie moją pozycję (GPS albo ustawioną 📍)">◎ Moja pozycja</button>
+      <div class="map-menu-anchor"><button class="btn" id="antbtn" aria-expanded="false" title="Pokaż antenę walizki na mapie">📡 Antena</button>
+      <div class="map-menu" id="antmenu" role="dialog" aria-label="Anteny walizek" hidden></div></div>
+      <select id="basesel" aria-label="Mapa bazowa" title="Mapa bazowa">${Object.keys(bases).map((n) =>
       `<option ${n === baseName ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>` + (overlays ? `<div class="map-menu-anchor">
       <button class="btn" id="laybtn" aria-expanded="false" title="Warstwy nad mapą bazową (ruch lotniczy)">◫ Warstwy (0/0)</button>
       <div class="map-menu layers-menu" id="laymenu" role="dialog" aria-label="Warstwy mapy" hidden>
@@ -1562,6 +1589,40 @@ async function ensureMap() {
     return d;
   };
   tb.addTo(map);
+  // „◎ Moja pozycja” i „📡 Antena”: przesunięcie mapy (wyłącza automatyczne dopasowanie, „Dopasuj” je przywraca)
+  const goTo = (lat, lon) => { autoFit = false; map.setView([lat, lon], Math.max(map.getZoom(), 16)); };
+  $("mebtn").addEventListener("click", () => {
+    if (me) goTo(me.lat, me.lon);
+    else alert("Brak Twojej pozycji: zezwól stronie na lokalizację (GPS) albo ustaw ją ręcznie przyciskiem 📍 na mapie.");
+  });
+  const antMenu = $("antmenu"), antBtn = $("antbtn");
+  const setAntOpen = (on) => { antMenu.hidden = !on; antBtn.setAttribute("aria-expanded", on ? "true" : "false"); };
+  antBtn.addEventListener("click", () => {
+    const l = antList();
+    if (l.length <= 1) {
+      const a = l[0];
+      if (a && a.lat != null) goTo(a.lat, a.lon);
+      else alert("Walizka nie ma ustawionej pozycji anteny: dotknij walizki u góry → 📍 ustaw antenę.");
+      return;
+    }
+    if (!antMenu.hidden) { setAntOpen(false); return; }
+    antMenu.innerHTML = `<div class="layer-row layers-menu-head"><strong>Anteny walizek</strong></div>` + l.map((a) => `
+      <button type="button" class="antrow ${a.sel ? "active" : ""}" data-ant="${esc(a.key)}" ${a.lat == null ? "disabled" : ""}>
+        <span class="antdot">${a.sel ? "●" : "○"}</span><span><b>${esc(a.name)}</b>${a.sub ? ` <small>${esc(a.sub)}</small>` : ""}<br>
+        <small>${a.lat == null ? "brak pozycji anteny" : me ? `${distText(geo(me.lat, me.lon, a.lat, a.lon).dist)} ode mnie` : "pokaż na mapie"}</small></span></button>`).join("") +
+      (window.RID_SERVER ? '<div class="trafnote">Wybrana walizka jest punktem odniesienia („📡 od anteny”) i to jej zapisuje się pozycję anteny.</div>' : "");
+    setAntOpen(true);
+  });
+  antMenu.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ant]");
+    if (!b || b.disabled) return;
+    const a = antList().find((x) => String(x.key) === b.dataset.ant);
+    if (window.RID_SERVER) { refDev = a.key; store.set("refDev", refDev); renderBoards(); render(); if (!$("histview").hidden) renderHist(); }
+    setAntOpen(false);
+    if (a.lat != null) goTo(a.lat, a.lon);
+  });
+  document.addEventListener("pointerdown", (e) => { if (!antMenu.hidden && !e.target.closest(".map-menu-anchor")) setAntOpen(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setAntOpen(false); });
   $("basesel").addEventListener("change", (e) => {
     map.removeLayer(bases[baseName]);
     baseName = e.target.value;
@@ -1681,8 +1742,8 @@ function drawTraffic() {
 }
 setInterval(() => { if (trafficOn.size && trafficData.ac.length) drawTraffic(); }, 1000);
 
-function setSiteAt(nr, ll) {
-  if (nr === 1 && window.RID_SERVER) { saveServerPos(ll.lat, ll.lng).then(() => { renderBoards(); render(); }); return; }
+function setSiteAt(nr, ll, dev) {
+  if (nr === 1 && window.RID_SERVER) { saveServerPos(ll.lat, ll.lng, dev).then(() => { renderBoards(); render(); }); return; }
   siteManual[nr] = { lat: ll.lat, lon: ll.lng };
   store.set("rid-site-pos", siteManual);
   renderBoards();
@@ -1696,8 +1757,8 @@ function removeSitePos(nr) {
   renderBoards();
   render();
 }
-function clearSite(nr) {
-  if (nr === 1 && window.RID_SERVER) { map?.closePopup(); saveServerPos(null, null).then(() => { renderBoards(); render(); }); return; }
+function clearSite(nr, dev) {
+  if (nr === 1 && window.RID_SERVER) { map?.closePopup(); saveServerPos(null, null, dev).then(() => { renderBoards(); render(); }); return; }
   delete siteManual[nr];
   store.set("rid-site-pos", siteManual);
   map?.closePopup();
@@ -1728,7 +1789,7 @@ function renderSites(pts) {
     if (!m) {
       m = L.marker([p.lat, p.lon], { draggable: true, zIndexOffset: 500, icon }).addTo(map);
       m.on("dragstart", () => { m._dragging = true; });
-      m.on("dragend", () => { m._dragging = false; setSiteAt(nr, m.getLatLng()); });
+      m.on("dragend", () => { m._dragging = false; setSiteAt(nr, m.getLatLng(), nr === 1 && window.RID_SERVER ? serverAntId() : undefined); });
       // menu walizki: dotknięcie znacznika (przytrzymanie na tablecie przejmuje przeciąganie) albo prawy klik
       const menu = () => {
         const gps = sites.get(nr)?.gpsLat !== undefined;
@@ -1738,7 +1799,7 @@ function renderSites(pts) {
           : `<div style="display:flex;flex-direction:column;gap:6px"><b>Walizka ${nr}</b>
           <button id="siteoff">Usuń pozycję</button>${siteManual[nr] && gps ? '<button id="siteclr">Wróć do pozycji z GPS</button>' : ""}
           <small>Przeciągnij znacznik, żeby przesunąć walizkę.</small></div>`).openOn(map);
-        $("siteoff").onclick = () => (nr === 1 ? clearSite(1) : removeSitePos(nr));
+        $("siteoff").onclick = () => (nr === 1 ? clearSite(1, window.RID_SERVER ? serverAntId() : undefined) : removeSitePos(nr));
         if ($("siteclr")) $("siteclr").onclick = () => clearSite(nr);
       };
       m.on("click", menu);
@@ -1750,11 +1811,29 @@ function renderSites(pts) {
     if (m._dragging) continue;
     m.setLatLng([p.lat, p.lon]);
     if (m._off !== off) { m.setIcon(icon); m._off = off; }  // nowa ikona tylko przy zmianie (przerywałaby przeciąganie)
-    m.setTooltipContent(nr === 1 ? "Antena walizki 1 - od niej liczone są odległość i azymut dronów<br>dotknij - menu, przeciągnij - przesuń"
+    m.setTooltipContent(nr === 1 ? `Antena walizki ${window.RID_SERVER ? esc(srvDevName(serverAntId()) || serverAntId() || "") : "1"} - od niej liczone są odległość i azymut dronów<br>dotknij - menu, przeciągnij - przesuń`
       : `Walizka ${nr} · pozycja: ${p.src}${off ? " · brak raportów" : ""}<br>dotknij - menu (usuń pozycję), przeciągnij - przesuń`);
     pts.push([p.lat, p.lon]);
   }
   for (const [nr, m] of siteLayers) if (!seen.has(nr)) { m.remove(); siteLayers.delete(nr); }
+  if (!window.RID_SERVER) return;
+  const cur = serverAntId(), seenS = new Set();
+  for (const id of srvDevs()) {
+    if (id === cur || !hasPos(id)) continue;
+    seenS.add(id);
+    let m = srvAntLayers.get(id);
+    if (!m) {
+      m = L.marker([serverPos[id].lat, serverPos[id].lon], { zIndexOffset: 400,
+        icon: L.divIcon({ className: "", iconSize: [26, 22], iconAnchor: [13, 11], html: '<div class="sicon other">📡</div>' }) }).addTo(map);
+      m.on("click", () => { refDev = id; store.set("refDev", id); renderBoards(); render(); });
+      m.bindTooltip("");
+      srvAntLayers.set(id, m);
+    }
+    m.setLatLng([serverPos[id].lat, serverPos[id].lon]);
+    m.setTooltipContent(`Antena walizki ${esc(srvDevName(id) || id)}<br>dotknij - licz odległości od tej walizki`);
+    pts.push([serverPos[id].lat, serverPos[id].lon]);
+  }
+  for (const [id, m] of srvAntLayers) if (!seenS.has(id)) { m.remove(); srvAntLayers.delete(id); }
 }
 
 // obszar położenia z siły sygnału: plama prawdopodobieństwa + środek (przy jednej walizce sam pierścień)
