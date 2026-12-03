@@ -309,7 +309,8 @@ void main() { gl_FragColor = u_color; }`;
     for (const d of s.drones) {
       const hTxt = d.agl != null ? `↑${Math.round(d.agl)} m AGL` : d.rel != null ? `↑${Math.round(d.rel)} m nad startem` : "";
       want.set("d:" + d.k, { lat: d.lat, lon: d.lon, cls: "m3drone" + (d.sel ? " sel" : "") + (d.stale ? " stale" : ""),
-        html: `${arrowSvg(d.stale ? "#7b8794" : d.color, d.trk)}<div class="m3lbl">${d.label}${hTxt ? ` <small>${hTxt}</small>` : ""}</div>`,
+        html: `${arrowSvg(d.stale ? "#7b8794" : d.color, d.trk)}<div class="m3lbl" style="--c:${d.color}"><div class="m3n">${d.label}</div>${
+          d.info ? d.info.map((l) => `<div>${l}</div>`).join("") : hTxt ? `<div>${hTxt}</div>` : ""}</div>`,
         click: d.k, z: d.sel ? 3 : 2 });
     }
     for (const a of s.ants) want.set("a:" + a.key, { lat: a.lat, lon: a.lon, cls: "m3ant" + (a.sel ? " sel" : ""), html: "📡", title: `Antena ${a.name}`, z: 1 });
@@ -335,6 +336,126 @@ void main() { gl_FragColor = u_color; }`;
     map.triggerRepaint();  // podniesienie strzałek liczone przy rysowaniu
   }
 
+  // ---- orientacja mapy: róża kierunków (obraca się i pochyla z mapą, klik = północ u góry)
+  const ROSE_SVG = `<svg viewBox="-24 -24 48 48" aria-hidden="true"><circle r="22" fill="#0f151c" stroke="#2f4357" stroke-width="1.5"/>
+    ${[90, 180, 270].map((a) => `<line x1="0" y1="-21" x2="0" y2="-17" stroke="#7b8794" stroke-width="1.5" transform="rotate(${a})"/>`).join("")}
+    <text y="-12.5" text-anchor="middle" font-size="9" font-weight="700" fill="#ef4444" font-family="system-ui,sans-serif">N</text>
+    <path d="M0-11 L4.5 2 L-4.5 2Z" fill="#ef4444"/><path d="M0 15 L4.5 2 L-4.5 2Z" fill="#e5e7eb"/><circle cy="2" r="1.6" fill="#0f151c"/></svg>`;
+  const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const dirText = (b) => { const d = ((Math.round(b) % 360) + 360) % 360; return `${DIRS[Math.round(d / 45) % 8]} ${d}°`; };
+  class RoseControl {
+    onAdd(m) {
+      this.map = m;
+      const box = document.createElement("div");
+      box.className = "maplibregl-ctrl m3rose";
+      box.innerHTML = `<button type="button" title="Orientacja mapy - kliknij: północ u góry"><span class="m3rose-in">${ROSE_SVG}</span></button><small></small>`;
+      this.rose = box.querySelector(".m3rose-in");
+      this.txt = box.querySelector("small");
+      box.querySelector("button").onclick = () => m.easeTo({ bearing: 0, duration: 500 });
+      this.upd = () => {
+        const b = m.getBearing(), p = m.getPitch();
+        this.rose.style.transform = `rotateX(${(p * 0.5).toFixed(1)}deg) rotate(${(-b).toFixed(1)}deg)`;
+        this.txt.textContent = "patrzysz na " + dirText(b);
+      };
+      m.on("rotate", this.upd); m.on("pitch", this.upd);
+      this.upd();
+      return box;
+    }
+    onRemove() { this.map.off("rotate", this.upd); this.map.off("pitch", this.upd); }
+  }
+
+  // ---- nawigacja 3D jak w DH (lib/nav3d.ts): ⟲ ▲ ⟳ / − ▼ + / Orbita - klik = jeden krok, przytrzymanie = płynny ruch
+  const TURN_DEG_S = 45, TILT_DEG_S = 25, ZOOM_PER_S = 1, ORBIT_DEG_S = 12, STEP = { turn: 15, tilt: 10, zoom: 0.5 }, CLICK_MS = 250;
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  class Nav3dControl {
+    onAdd(m) {
+      this.map = m; this.held = null; this.orbitOn = false; this.handle = null;
+      const box = document.createElement("div");
+      box.className = "maplibregl-ctrl maplibregl-ctrl-group nav3d-ctrl";
+      const titles = { left: "Obróć w lewo", up: "Pochyl bardziej", right: "Obróć w prawo", out: "Oddal", down: "Pochyl mniej", in: "Przybliż" };
+      for (const [mo, sym] of [["left", "⟲"], ["up", "▲"], ["right", "⟳"], ["out", "−"], ["down", "▼"], ["in", "+"]]) {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = sym; b.title = titles[mo]; b.setAttribute("aria-label", titles[mo]);
+        b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture?.(e.pointerId); this.hold(mo); });
+        const end = () => this.release();
+        b.addEventListener("pointerup", end); b.addEventListener("pointercancel", end); b.addEventListener("lostpointercapture", end);
+        b.addEventListener("click", (e) => { if (e.detail === 0) this.step(mo); });  // klawiatura
+        box.appendChild(b);
+      }
+      const o = document.createElement("button");
+      o.type = "button"; o.className = "nav3d-orbit"; o.textContent = "Orbita";
+      o.title = "Kamera krąży wokół środka mapy (zaznaczonego drona) - dotknięcie mapy zatrzymuje";
+      o.onclick = () => this.orbit(!this.orbitOn);
+      box.appendChild(o);
+      this.ob = o;
+      this.touched = () => { if (this.orbitOn) this.orbit(false); };
+      m.on("mousedown", this.touched); m.on("touchstart", this.touched); m.on("wheel", this.touched);
+      return box;
+    }
+    onRemove() { this.stop(); this.map.off("mousedown", this.touched); this.map.off("touchstart", this.touched); this.map.off("wheel", this.touched); }
+    hold(mo) { this.held = mo; this.since = performance.now(); this.run(); }
+    release() {
+      const mo = this.held;
+      if (!mo) return;
+      const now = performance.now();
+      if (now - this.since < CLICK_MS) { this.held = null; this.step(mo); } else { this.advance(now); this.held = null; }
+      this.idle();
+    }
+    step(mo) {
+      const m = this.map;
+      goSeq++;
+      wantPitch = clamp(m.getPitch() + (mo === "up" ? STEP.tilt : mo === "down" ? -STEP.tilt : 0), 0, m.getMaxPitch());
+      m.easeTo({ bearing: m.getBearing() + (mo === "left" ? -STEP.turn : mo === "right" ? STEP.turn : 0),
+        pitch: clamp(m.getPitch() + (mo === "up" ? STEP.tilt : mo === "down" ? -STEP.tilt : 0), 0, m.getMaxPitch()),
+        zoom: clamp(m.getZoom() + (mo === "in" ? STEP.zoom : mo === "out" ? -STEP.zoom : 0), m.getMinZoom(), m.getMaxZoom()), duration: 300 });
+    }
+    orbit(on) { if (this.orbitOn === on) return; this.orbitOn = on; this.ob.classList.toggle("active", on); if (on) this.run(); else this.idle(); }
+    stop() { this.held = null; this.orbit(false); this.idle(); }
+    run() { if (this.handle !== null) return; this.last = performance.now(); this.handle = requestAnimationFrame(this.tick); }
+    idle() { if (this.held || this.orbitOn || this.handle === null) return; cancelAnimationFrame(this.handle); this.handle = null; }
+    tick = () => { this.handle = null; this.advance(performance.now()); if (this.held || this.orbitOn) this.handle = requestAnimationFrame(this.tick); };
+    advance(now) {
+      const m = this.map, dt = Math.min(5, Math.max(0, (now - this.last) / 1000)), from = this.since + CLICK_MS;
+      this.last = now;
+      const ht = this.held && now > from ? Math.min(5, (now - Math.max(now - dt * 1000, from)) / 1000) : 0, h = ht > 0 ? this.held : null;
+      let bearing = m.getBearing() + (this.orbitOn ? ORBIT_DEG_S * dt : 0);
+      if (h === "left") bearing -= TURN_DEG_S * ht;
+      if (h === "right") bearing += TURN_DEG_S * ht;
+      const opt = { bearing, pitch: clamp(m.getPitch() + (h === "up" ? TILT_DEG_S * ht : h === "down" ? -TILT_DEG_S * ht : 0), 0, m.getMaxPitch()),
+        zoom: clamp(m.getZoom() + (h === "in" ? ZOOM_PER_S * ht : h === "out" ? -ZOOM_PER_S * ht : 0), m.getMinZoom(), m.getMaxZoom()) };
+      const goal = this.orbitOn ? orbitTarget() : null;  // orbita wokół zaznaczonego drona - środek dogania go
+      if (goal) { const c = m.getCenter(), k = Math.min(1, 3 * dt); opt.center = [c.lng + (goal[0] - c.lng) * k, c.lat + (goal[1] - c.lat) * k]; }
+      goSeq++;
+      wantPitch = opt.pitch;
+      m.jumpTo(opt);
+    }
+  }
+  const orbitTarget = () => { const d = last?.drones?.find((x) => x.sel); return d ? [d.lon, d.lat] : null; };
+  let nav3d = null;
+
+  // przejście kamery: daleko (> 3 km) od razu, blisko płynnie; potem - gdy doszedł teren w nowym miejscu - jeszcze raz
+  // to samo ustawienie. Bez tego kamera po dalekim przelocie lądowała „pod ziemią” (teren nieznany w chwili liczenia
+  // wysokości kamery) i MapLibre spłaszczało pochylenie - widok przyklejony do ziemi. Ruch mapy ręką przerywa poprawkę.
+  let wantPitch = 60, goSeq = 0;
+  function go(t) {
+    const seq = ++goSeq, c = map.getCenter();
+    const far = Math.hypot((t.center[0] - c.lng) * Math.cos((c.lat * Math.PI) / 180), t.center[1] - c.lat) * 111320 > 3000;
+    const cam = { center: t.center, zoom: t.zoom, pitch: wantPitch, bearing: map.getBearing() };
+    if (far) map.jumpTo(cam); else map.easeTo({ ...cam, duration: 700 });
+    let n = 0;
+    const fix = () => setTimeout(() => {
+      if (seq !== goSeq || !map) return;
+      if (map.isMoving()) { if (++n < 10) fix(); return; }
+      const now = map.getCenter();
+      const off = Math.abs(map.getPitch() - cam.pitch) > 1.5 || Math.abs(map.getZoom() - cam.zoom) > 0.15
+        || Math.hypot(now.lng - cam.center[0], now.lat - cam.center[1]) > 0.0003;
+      if (off) map.jumpTo(cam);
+      if (++n < 4) fix();
+    }, 600);
+    fix();
+  }
+  const userMoved = () => { goSeq++; };  // ręczny ruch mapy - koniec poprawek kamery
+
   let curBase = null, proto = false;
   async function open(container, opts) {
     await load();
@@ -351,9 +472,14 @@ void main() { gl_FragColor = u_color; }`;
       styleReady = false;
       map = new ml.Map({ container: box, style: style(opts.base), center: [opts.lon, opts.lat], zoom: opts.zoom, pitch: 60, maxPitch: 75,
         attributionControl: { compact: true } });
-      map.addControl(new ml.NavigationControl({ visualizePitch: true }), "top-left");  // tam, gdzie +/- na mapie 2D; po prawej pasek mapy
+      map.addControl(new ml.NavigationControl({ visualizePitch: true, showCompass: false }), "top-left");  // tam, gdzie +/- na mapie 2D
+      map.addControl(new RoseControl(), "top-left");  // orientacja mapy pod przyciskami +/-
+      nav3d = new Nav3dControl();
+      map.addControl(nav3d, "bottom-right");
       shownBase = opts.base; shownDem = demKey();
       map.on("load", () => { addAir(); styleReady = true; sync(); });
+      for (const ev of ["mousedown", "touchstart", "wheel"]) map.on(ev, userMoved);
+      map.on("pitchend", (e) => { if (e.originalEvent) wantPitch = map.getPitch(); });  // pochylenie ustawione ręką zostaje
       map.on("error", (e) => { errors.push(String(e?.error?.message || e?.error || e).slice(0, 200)); if (errors.length > 20) errors.shift(); });
     } else {
       map.resize();
@@ -368,6 +494,7 @@ void main() { gl_FragColor = u_color; }`;
   function close() {
     if (!box || box.hidden) return;
     box.hidden = true;
+    nav3d?.stop();
     clearInterval(timer);
     const c = map?.getCenter();
     onCloseCb?.(c ? { lat: c.lat, lon: c.lng, zoom: map.getZoom() } : null);
@@ -405,10 +532,18 @@ void main() { gl_FragColor = u_color; }`;
   return {
     open, close, setBase,
     isOpen: () => !!box && !box.hidden,
+    roseSvg: ROSE_SVG,  // ta sama róża na mapie 2D (tam nieruchoma - mapa 2D jest zawsze północą do góry)
     // przesunięcie widoku 3D (przyciski paska mapy: Dopasuj, Moja pozycja, Antena)
     refresh: () => sync(),  // zmiana ortofotomap / modelu pokrycia terenu
-    fitBounds([w, s, e, n]) { if (map && box && !box.hidden) map.fitBounds([[w, s], [e, n]], { padding: 40, maxZoom: 18, pitch: map.getPitch(), duration: 700 }); },
-    flyTo(lat, lon, zoom) { if (map && box && !box.hidden) map.easeTo({ center: [lon, lat], zoom: zoom ?? map.getZoom(), duration: 700 }); },
+    fitBounds([w, s, e, n], maxZoom = 18) {
+      if (!map || !box || box.hidden) return;
+      // środek kamery = środek obszaru; przybliżenie jak z góry (bez pochylenia), oddalone o zapas na pochylenie -
+      // cameraForBounds z pochyleniem przesuwało środek w terenie górskim i część tras była poza kadrem
+      const cam = map.cameraForBounds([[w, s], [e, n]], { padding: 50, maxZoom, pitch: 0, bearing: map.getBearing() });
+      const tilt = Math.min(1, wantPitch / 60) * 0.4;
+      if (cam) go({ center: [(w + e) / 2, (s + n) / 2], zoom: Math.min(cam.zoom - tilt, maxZoom) });
+    },
+    flyTo(lat, lon, zoom) { if (map && box && !box.hidden) go({ center: [lon, lat], zoom: zoom ?? map.getZoom() }); },
     update(state) { last = state; if (box && !box.hidden) build(); },
     debug: () => ({ loaded: map?.loaded(), styleReady, sources: map ? Object.keys(map.getStyle()?.sources || {}) : null,
       dem: map?.getStyle()?.sources?.dem?.tiles?.[0],

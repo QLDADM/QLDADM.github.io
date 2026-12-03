@@ -215,15 +215,37 @@
   #mapwrap.m3on .leaflet-top.leaflet-right, #mapwrap.m3on #fit { z-index: 1300; }
   #mapwrap.m3on .map-menu-anchor:has(#laybtn) { display: none; }
   #map3d .maplibregl-ctrl-top-left { top: 0; left: 0; }
+  #map3d .maplibregl-ctrl-top-left, #map3d .maplibregl-ctrl-bottom-right { z-index: 5; }  /* przyciski nad znacznikami dronów */
+  /* orientacja mapy: róża kierunków (3D - obraca się i pochyla z mapą; 2D - nieruchoma, północ u góry) */
+  .m3rose { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .m3rose button { width: 52px; height: 52px; padding: 0; border: 0; background: none; cursor: pointer; perspective: 160px; }
+  .m3rose-in { display: block; width: 52px; height: 52px; }
+  .m3rose svg, .rose2d svg { display: block; width: 100%; height: 100%; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .6)); }
+  .m3rose small { font-size: 10.5px; color: var(--text); background: rgba(15, 21, 28, .88); border: 1px solid var(--line); border-radius: 4px;
+    padding: 0 5px; white-space: nowrap; }
+  .rose2d { width: 44px; height: 44px; cursor: help; }
+  /* nawigacja 3D jak w DH: ⟲ ▲ ⟳ / − ▼ + / Orbita */
+  #map3d .nav3d-ctrl { display: grid; grid-template-columns: repeat(3, 32px); }
+  #map3d .nav3d-ctrl button { width: 32px; height: 32px; font-size: 17px; font-weight: 700; line-height: 1; color: #1f2937; opacity: 1;
+    border-top: 1px solid #ddd; }
+  #map3d .nav3d-ctrl button:hover { background: #eef2f6; }
+  #map3d .nav3d-ctrl .nav3d-orbit { grid-column: 1 / -1; width: auto; font-size: 12px; font-weight: 600; }
+  #map3d .nav3d-ctrl .nav3d-orbit.active { background: var(--accent); color: #04121c; }
+  #mapwrap:has(#replay) #map3d .maplibregl-ctrl-bottom-right { bottom: 118px; }  /* nad paskiem odtwarzania */
   .m3drone { position: relative; width: 30px; height: 30px; cursor: pointer; }
   .m3drone svg { display: block; width: 30px; height: 30px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .7)); }
   .m3drone.sel::before { content: ""; position: absolute; inset: -7px; border: 2.5px solid #38bdf8; border-radius: 50%;
     box-shadow: 0 0 0 3px rgba(56, 189, 248, .25); }
   .m3drone.stale { opacity: .55; }
-  .m3lbl { position: absolute; left: 36px; top: 50%; transform: translateY(-50%); background: rgba(15, 21, 28, .88); color: var(--text);
-    border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .m3lbl { position: absolute; left: 38px; top: 50%; transform: translateY(-50%); background: rgba(10, 14, 19, .93); color: var(--text);
+    border: 1px solid var(--line-strong); border-left: 3px solid var(--c, var(--accent)); border-radius: 6px; padding: 5px 9px;
+    font-size: 12px; font-weight: 400; line-height: 1.45; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
+  .m3lbl .m3n { font-size: 13.5px; font-weight: 700; }
+  .m3lbl b { font-weight: 700; color: #fff; }
+  .m3lbl .m3m { color: var(--muted); }
   .m3lbl small { color: var(--muted); font-weight: 400; }
-  .m3drone.sel .m3lbl { border-color: var(--accent); color: var(--accent); }
+  .m3drone.sel .m3lbl { border-color: var(--accent); }
+  .m3drone.sel .m3lbl .m3n { color: var(--accent); }
   .m3drone.left .m3lbl { left: auto; right: 36px; }
   .m3ant { font-size: 16px; background: #0a0e13; border: 2px solid var(--line-strong); border-radius: 6px; padding: 0 3px; }
   .m3ant.sel { border-color: var(--accent); }
@@ -1661,6 +1683,15 @@ async function ensureMap() {
     return d;
   };
   tb.addTo(map);
+  // orientacja mapy 2D: róża kierunków jak w 3D - mapa 2D jest zawsze północą do góry (obrót mapy - w widoku 3D)
+  const rose2d = L.control({ position: "topleft" });
+  rose2d.onAdd = () => {
+    const d = L.DomUtil.create("div", "rose2d");
+    d.title = "Orientacja mapy: północ u góry. Mapę można obracać w widoku 3D.";
+    d.innerHTML = RidMap3d.roseSvg;
+    return d;
+  };
+  rose2d.addTo(map);
   // „◎ Moja pozycja” i „📡 Antena”: przesunięcie mapy (wyłącza automatyczne dopasowanie, „Dopasuj” je przywraca)
   const goTo = (lat, lon) => { autoFit = false; map.setView([lat, lon], Math.max(map.getZoom(), 16)); RidMap3d.flyTo(lat, lon, Math.max(map.getZoom(), 16)); };
   $("mebtn").addEventListener("click", () => {
@@ -2070,8 +2101,17 @@ function renderSel(list) {
   if (panToSel) {  // tylko po wyborze na liście; potem mapa nie ucieka za dronem
     panToSel = false;
     autoFit = false;
+    RidMap3d.flyTo(pos[0], pos[1]);  // w widoku 3D też
     if (!map.getBounds().pad(-0.15).contains(pos)) map.panTo(pos);
   }
+}
+
+// widok 3D (gdy otwarty) pokazuje te same punkty co mapa 2D przy dopasowaniu: [[lat, lon], ...]
+function fit3d(pts, maxZoom = 17) {
+  if (!pts.length || !RidMap3d.isOpen()) return;
+  if (pts.length === 1) { RidMap3d.flyTo(pts[0][0], pts[0][1], 16); return; }
+  const la = pts.map((p) => p[0]), lo = pts.map((p) => p[1]);
+  RidMap3d.fitBounds([Math.min(...lo), Math.min(...la), Math.max(...lo), Math.max(...la)], maxZoom);
 }
 
 // dane do widoku 3D: drony z pozycją na wysokości nad terenem (AGL z GUGiK, bez niego wysokość nad startem z Remote ID)
@@ -2082,10 +2122,26 @@ function render3d(list) {
   const hA = (q, id) => q[4] != null ? RidAgl.agl(q[1], q[2], q[4], id) : null;
   // nad poziomem morza (AGL + teren GUGiK) - dla widoku 3D z własnym modelem pokrycia terenu (dachy, drzewa)
   const abs = (lat, lon, agl, id) => { if (agl == null) return null; const g = RidAgl.ground(lat, lon, id); return g != null ? agl + g : null; };
+  // kartka przy dronie w 3D: model, wysokości, prędkość i kurs, odległość od punktu odniesienia, czas pozycji
+  const hms = (t) => new Date(t).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const info3 = ({ lat, lon, id, agl, rel, spd, trk, when }) => {
+    const L = [], m = id ? droneModel(id) : null;
+    if (m && !String(id).includes(m)) L.push(`<span class="m3m">${esc(m)}</span>`);
+    const hs = [agl != null ? `<b>${Math.round(agl)} m</b> AGL` : null, rel != null ? `<b>${Math.round(rel)} m</b> nad startem` : null].filter(Boolean);
+    if (hs.length) L.push("↑ " + hs.join(" · "));
+    const mv = [spd != null ? `<b>${fmt(spd, " m/s", 1)}</b> (${Math.round(spd * 3.6)} km/h)` : null,
+      trk != null ? `kurs ${cardinal(trk)} ${Math.round(trk)}°` : null].filter(Boolean);
+    if (mv.length) L.push(mv.join(" · "));
+    if (r) { const g = geo(r.lat, r.lon, lat, lon); L.push(`<b>${distText(g.dist)}</b> ${cardinal(g.brg)} ${Math.round(g.brg)}° ${refName().short}`); }
+    if (when) L.push(`<span class="m3m">${when}</span>`);
+    return L;
+  };
   const drones3 = histOn ? [] : list.filter((x) => x.d.lat !== undefined).map(({ k, d, tag, age }) => {
     const agl = RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac);
     return { k, lat: d.lat, lon: d.lon, agl, amsl: abs(d.lat, d.lon, agl, d.id || d.mac), rel: d.h ?? null, color: TAG_COLOR[tag] || "#f59e0b",
       label: esc(mapLabel(d)), sel: k === expanded, stale: age > STALE_S, track: d.track, trk: d.trk,
+      info: info3({ lat: d.lat, lon: d.lon, id: d.id, agl, rel: d.h ?? null, spd: d.spd ?? null, trk: d.trk ?? null,
+        when: age > STALE_S ? `ostatnia pozycja ${Math.round(age)} s temu` : null }),
       op: d.olat != null ? [d.olat, d.olon] : null };
   });
   const hist3 = [];
@@ -2101,6 +2157,9 @@ function render3d(list) {
       drones3.push({ k: "hist", lat: h3.d.lat, lon: h3.d.lon, rel: relH, agl: ah, amsl: abs(h3.d.lat, h3.d.lon, ah),
         base: f && f.pts.length ? [f.pts[0][1], f.pts[0][2]] : null, op: h3.d.olat != null ? [h3.d.olat, h3.d.olon] : null, color: f ? colorOf(f.id) : TAG_COLOR[h3.tag] || "#f59e0b",
         label: esc(names[h3.d.id] || h3.d.id || "dron") + (rp ? " ▶" : ""), sel: true, stale: false,
+        info: info3({ lat: h3.d.lat, lon: h3.d.lon, id: h3.d.id, agl: ah, rel: relH, spd: ra ? ra.spd : h3.d.spd ?? null,
+          trk: rp ? ra.brg : f && f.pts.length > 1 ? brgOf(f.pts[f.pts.length - 2], f.pts[f.pts.length - 1]) : null,
+          when: rp ? `odtwarzanie · ${hms(rp.t)}` : qq ? `ostatnia pozycja · ${hms(qq[0])}` : null }),
         trk: rp ? replayAt(rp.t).brg : f && f.pts.length > 1 ? brgOf(f.pts[f.pts.length - 2], f.pts[f.pts.length - 1]) : undefined });
     }
   }
@@ -2831,7 +2890,7 @@ async function showTracks() {
     if (f.opLat) L.circleMarker([f.opLat, f.opLon], { radius: 5, color, dashArray: "2 3", fillOpacity: 0 }).bindTooltip(`operator<br>${label}`).addTo(histLayer);
     bounds.push(...ll);
   }
-  if (bounds.length) { autoFit = false; m.fitBounds(bounds, { padding: [30, 30], maxZoom: 17 }); }
+  if (bounds.length) { autoFit = false; m.fitBounds(bounds, { padding: [30, 30], maxZoom: 17 }); fit3d(bounds); }
 }
 function hideTracks() {
   stopReplay();
@@ -2914,6 +2973,7 @@ async function startReplay(f) {
   $("rpslider").onchange = () => { rp.drag = false; };
   autoFit = false;
   m.fitBounds(f.pts.map((q) => [q[1], q[2]]), { padding: [40, 40], maxZoom: 17 });
+  fit3d(f.pts.map((q) => [q[1], q[2]]));
   rp.timer = setInterval(replayStep, 40);  // ok. 25 klatek na sekundę
 }
 
@@ -2954,7 +3014,7 @@ $("histview").addEventListener("click", async (e) => {
     await showTracks();
     const pts = fs.flatMap((f) => f.pts.map((q) => [q[1], q[2]]));
     const m = pts.length ? await ensureMap() : null;
-    if (m) { autoFit = false; if (pts.length > 1) m.fitBounds(pts, { padding: [40, 40], maxZoom: 17 }); else m.setView(pts[0], 16); }
+    if (m) { autoFit = false; if (pts.length > 1) m.fitBounds(pts, { padding: [40, 40], maxZoom: 17 }); else m.setView(pts[0], 16); fit3d(pts); }
     renderHist();
     renderDir();
     return;
