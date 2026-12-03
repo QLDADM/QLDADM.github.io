@@ -398,7 +398,7 @@
       <button id="histclear" class="foreign" title="Kasuje historię dronów zapisaną w Heltec">Pamięć Heltec: wyczyść</button>
     </div>
     <div id="lokinfo"></div>
-    <p id="sidenote">Na Androidzie użyj Chrome, na iPhonie Bluefy. Oznaczenia swój/obcy trafiają do wszystkich połączonych płytek. Odległości: od anteny walizki albo od Ciebie – przełącznik „📡 od anteny / 👤 ode mnie” nad listą.<br>Dron Detector · wersja strony 1.0</p>
+    <p id="sidenote">Na Androidzie użyj Chrome, na iPhonie Bluefy. Oznaczenia swój/obcy trafiają do wszystkich połączonych płytek. Odległości: od Ciebie albo od anteny walizki – przełącznik „👤 ode mnie / 📡 od anteny” nad listą.<br>Dron Detector · wersja strony 1.0</p>
     </div>
   </aside>
   <section id="right">
@@ -954,8 +954,8 @@ function refName() {
 function refNoteHtml(hist) {
   const r = refName(), a = refPt(), an = ant();
   const btns = `<span class="refsw" role="group" aria-label="Odległości liczone od">
-    <button type="button" data-ref="ant" class="${refMode === "ant" ? "active" : ""}" ${an ? "" : "disabled"} title="${an ? "Od anteny walizki" : "Walizka nie ma ustawionej anteny"}">📡 od anteny</button>
-    <button type="button" data-ref="me" class="${refMode === "me" ? "active" : ""}" ${me ? "" : "disabled"} title="${me ? "Od Twojej pozycji" : "Brak Twojej pozycji: włącz GPS albo ustaw 📍 na mapie"}">👤 ode mnie</button></span>`;
+    <button type="button" data-ref="me" class="${refMode === "me" ? "active" : ""}" ${me ? "" : "disabled"} title="${me ? "Od Twojej pozycji" : "Brak Twojej pozycji: włącz GPS albo ustaw 📍 na mapie"}">👤 ode mnie</button>
+    <button type="button" data-ref="ant" class="${refMode === "ant" ? "active" : ""}" ${an ? "" : "disabled"} title="${an ? "Od anteny walizki" : "Walizka nie ma ustawionej anteny"}">📡 od anteny</button></span>`;
   if (!r) return `<div class="refnote">${btns}<div>Brak punktu odniesienia – ustaw antenę walizki (📍 przy walizce u góry) albo włącz GPS, żeby widzieć odległości i kierunki.</div></div>`;
   let extra = "";
   const anName = window.RID_SERVER ? ` ${esc(srvDevName(serverAntId()) || serverAntId() || "")}` : "";
