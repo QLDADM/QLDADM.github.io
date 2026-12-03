@@ -1786,7 +1786,8 @@ async function ensureMap() {
   };
   orthoBtn.addEventListener("click", () => setOrthoOpen(orthoMenu.hidden));
   orthoMenu.addEventListener("click", (e) => {
-    const t = e.target;
+    const t = e.target.closest("button");  // kliknięcie w napis na przycisku (span / small) - liczy się przycisk
+    if (!t) return;
     if (t.id === "orthoinfo") { $("orthoinfobox").hidden = !$("orthoinfobox").hidden; return; }
     if (t.id === "orthoadd") { orthoFile.value = ""; orthoFile.click(); return; }
     if (t.id === "dsmadd") { dsmFile.value = ""; dsmFile.click(); return; }
