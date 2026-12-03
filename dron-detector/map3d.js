@@ -306,13 +306,16 @@ void main() { gl_FragColor = u_color; }`;
 
     // znaczniki: drony (strzałka + podpis, podnoszone na wysokość), anteny, Ty
     const want = new Map();
+    const inCard = s.drones.find((d) => d.sel) || (s.drones.length === 1 ? s.drones[0] : null);  // ten ma dane w karcie w rogu
     for (const d of s.drones) {
       const hTxt = d.agl != null ? `↑${Math.round(d.agl)} m AGL` : d.rel != null ? `↑${Math.round(d.rel)} m nad startem` : "";
       want.set("d:" + d.k, { lat: d.lat, lon: d.lon, cls: "m3drone" + (d.sel ? " sel" : "") + (d.stale ? " stale" : ""),
-        html: `${arrowSvg(d.stale ? "#7b8794" : d.color, d.trk)}<div class="m3lbl" style="--c:${d.color}"><div class="m3n">${d.label}</div>${
-          d.info ? d.info.map((l) => `<div>${l}</div>`).join("") : hTxt ? `<div>${hTxt}</div>` : ""}</div>`,
+        // dron z karty w rogu - sama strzałka; pozostałe - krótki podpis (nie zasłania trasy)
+        html: `${arrowSvg(d.stale ? "#7b8794" : d.color, d.trk)}${d === inCard && d.info ? "" : `<div class="m3lbl" style="--c:${d.color}"><div class="m3n">${d.label}</div>${
+          hTxt ? `<div class="m3h">${hTxt}</div>` : ""}</div>`}`,
         click: d.k, z: d.sel ? 3 : 2 });
     }
+    infoCard?.show(inCard);
     for (const a of s.ants) want.set("a:" + a.key, { lat: a.lat, lon: a.lon, cls: "m3ant" + (a.sel ? " sel" : ""), html: "📡", title: `Antena ${a.name}`, z: 1 });
     for (const [key, o] of ops) want.set("o:" + key, { lat: o.op[0], lon: o.op[1], cls: "m3op", html: "", title: o.title.replace(/<[^>]*>/g, ""), z: 1 });
     if (s.me) want.set("me", { lat: s.me.lat, lon: s.me.lon, cls: "m3me", html: "", title: "Ty", z: 1 });
@@ -343,6 +346,26 @@ void main() { gl_FragColor = u_color; }`;
     <path d="M0-11 L4.5 2 L-4.5 2Z" fill="#ef4444"/><path d="M0 15 L4.5 2 L-4.5 2Z" fill="#e5e7eb"/><circle cy="2" r="1.6" fill="#0f151c"/></svg>`;
   const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
   const dirText = (b) => { const d = ((Math.round(b) % 360) + 360) % 360; return `${DIRS[Math.round(d / 45) % 8]} ${d}°`; };
+  // karta z danymi zaznaczonego drona (lewy dolny róg mapy 3D)
+  let infoCard = null;
+  class InfoControl {
+    onAdd() {
+      this.box = document.createElement("div");
+      this.box.className = "maplibregl-ctrl m3info";
+      this.box.hidden = true;
+      this.box.title = "Kliknij: pokaż drona na środku";
+      this.box.addEventListener("click", () => { if (this.d) go({ center: [this.d.lon, this.d.lat], zoom: map.getZoom() }); });
+      infoCard = this;
+      return this.box;
+    }
+    show(d) {
+      this.d = d;
+      const html = d && d.info ? `<div class="m3n">${d.label}</div>${d.info.map((l) => `<div>${l}</div>`).join("")}` : "";
+      if (html !== this.html) { this.html = html; this.box.innerHTML = html; this.box.hidden = !html; }
+      if (d) this.box.style.setProperty("--c", d.color);
+    }
+    onRemove() { this.box.remove(); if (infoCard === this) infoCard = null; }
+  }
   class RoseControl {
     onAdd(m) {
       this.map = m;
@@ -474,6 +497,9 @@ void main() { gl_FragColor = u_color; }`;
         attributionControl: { compact: true } });
       map.addControl(new ml.NavigationControl({ visualizePitch: true, showCompass: false }), "top-left");  // tam, gdzie +/- na mapie 2D
       map.addControl(new RoseControl(), "top-left");  // orientacja mapy pod przyciskami +/-
+      map.addControl(new InfoControl(), "bottom-left");  // dane zaznaczonego drona
+      // napis o źródłach mapy zwinięty do ikonki (rozwinięty zasłaniał kartę drona)
+      map.once("idle", () => box.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show"));
       nav3d = new Nav3dControl();
       map.addControl(nav3d, "bottom-right");
       shownBase = opts.base; shownDem = demKey();
