@@ -380,7 +380,7 @@
   <section id="mapwrap">
     <div id="map"></div>
     <div id="mapmsg" class="note" hidden></div>
-    <button id="fit" title="Pokaż wszystkie drony i tablet">Dopasuj</button>
+    <button id="fit" title="Pokaż aktywne drony, ich operatorów i walizki - zawsze z okolicą anteny (ok. 1 km)">Dopasuj</button>
   </section>
   <aside id="side">
     <div class="sidetabs"><button id="tablive" class="active">📡 Na żywo</button><button id="tabhist" title="Wykryte drony i ich trasy">📜 Historia</button></div>
@@ -929,7 +929,17 @@ const ant = () => sitePos(1);
 // punkt odniesienia NA ŻYWO (drony, operatorzy, samoloty, kompas): antena walizki albo „ja” – przełącznik nad listą dronów.
 // Zapis lotów zawsze od anteny (ant()); widok Historii przelicza odległości od wybranego punktu. Przykład: antena na ratuszu, podgląd w domu 5 km dalej - „od anteny” mówi,
 // co się dzieje przy chronionym miejscu; „ode mnie” przydaje się w terenie, np. przy dojeździe do operatora drona.
-let refMode = store.get("refMode", "ant");
+let refMode = store.get("refMode2", "me");  // domyślnie „ode mnie” (bez pozycji - od anteny); nowy klucz, żeby stary wybór nie przesłaniał nowej domyślnej
+// wybór anteny walizki = liczenie od niej (także drony wykryte przez inne walizki - odległość liczy się od pozycji drona)
+function selectAnt(id) {
+  refDev = id;
+  store.set("refDev", id);
+  refMode = "ant";
+  store.set("refMode2", "ant");
+  renderBoards();
+  render();
+  if (!$("histview").hidden) renderHist();
+}
 const refPt = () => (refMode === "me" && me ? { lat: me.lat, lon: me.lon, src: "me" } : ant());
 function refName() {
   const a = refPt();
@@ -948,7 +958,8 @@ function refNoteHtml(hist) {
     <button type="button" data-ref="me" class="${refMode === "me" ? "active" : ""}" ${me ? "" : "disabled"} title="${me ? "Od Twojej pozycji" : "Brak Twojej pozycji: włącz GPS albo ustaw 📍 na mapie"}">👤 ode mnie</button></span>`;
   if (!r) return `<div class="refnote">${btns}<div>Brak punktu odniesienia – ustaw antenę walizki (📍 przy walizce u góry) albo włącz GPS, żeby widzieć odległości i kierunki.</div></div>`;
   let extra = "";
-  if (me && an && (an.lat !== me.lat || an.lon !== me.lon)) extra = ` · antena jest ${distText(geo(me.lat, me.lon, an.lat, an.lon).dist)} od Ciebie`;
+  const anName = window.RID_SERVER ? ` ${esc(srvDevName(serverAntId()) || serverAntId() || "")}` : "";
+  if (me && an && (an.lat !== me.lat || an.lon !== me.lon)) extra = ` · antena${anName} jest ${distText(geo(me.lat, me.lon, an.lat, an.lon).dist)} od Ciebie`;
   const fallback = refMode === "me" && !me ? " (brak Twojej pozycji – na razie od anteny)" : refMode === "ant" && !an ? " (walizka bez anteny – na razie od Ciebie)" : "";
   return `<div class="refnote">${btns}<div>Odległości i kierunki${hist ? " w historii" : " na żywo"} liczone ${r.long}${fallback}${extra}</div></div>`;
 }
@@ -956,7 +967,7 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest(".refsw button[data-ref]");
   if (!b || b.disabled) return;
   refMode = b.dataset.ref;
-  store.set("refMode", refMode);
+  store.set("refMode2", refMode);
   render();
   if (!$("histview").hidden) renderHist();
 });
@@ -988,7 +999,7 @@ function antList() {
   if (window.RID_SERVER) {
     const sel = serverAntId() || selDev();
     return srvDevs().map((id) => ({ key: id, name: srvDevName(id) || id, sub: srvDevName(id) ? id : "", lat: hasPos(id) ? serverPos[id].lat : null,
-      lon: hasPos(id) ? serverPos[id].lon : null, sel: id === sel }));
+      lon: hasPos(id) ? serverPos[id].lon : null, sel: id === sel && refPt()?.src !== "me" }));
   }
   return Object.entries(sitePositions()).filter(([, p]) => p.src !== "tablet")
     .map(([nr, p]) => ({ key: nr, name: Number(nr) === 1 ? "Antena (walizka 1)" : `Walizka ${nr}`, sub: "", lat: p.lat, lon: p.lon, sel: Number(nr) === 1 }));
@@ -1218,11 +1229,19 @@ function renderBoards() {
       <span class="pill ${b.cls}">${esc(b.state || "—")}</span>${info}
       ${s?.net === "rx" && s.ncfg && b.rx ? loraCfgHtml(id, s.ncfg) : ""}
       <span class="acts">${b.server ? "" : `<button data-board="${esc(id)}" data-bact="${b.want ? "off" : "on"}" title="${b.want ? "Rozłącz tę płytkę" : "Połącz tę płytkę"}">${b.want ? "Rozłącz" : "Połącz"}</button>`}</span></div>`;
-  }).join("") + `<div class="board site" title="Od tego punktu liczone są odległość i azymut dronów (lista, mapa, historia) oraz położenie z siły sygnału walizki 1">
+  }).join("") + (window.RID_SERVER ? srvDevs().map((id) => {
+      const nm = srvDevName(id) || id, sel = id === serverAntId();
+      return `<div class="board site" title="Antena walizki ${esc(nm)}: od wybranej (●) liczone są odległość i azymut dronów">
+      <span class="bn">📡 Antena ${esc(nm)}${sel && refPt()?.src !== "me" ? ' <span style="color:var(--accent)" title="punkt odniesienia">●</span>' : ""}</span>
+      <span>pozycja <b style="color:var(--${hasPos(id) ? "ok" : "warn"})">${hasPos(id) ? "ustawiona na mapie" : "nie ustawiona"}</b></span>
+      <span class="acts"><button data-site="1" data-sitedev="${esc(id)}" title="Kliknij, a potem miejsce anteny tej walizki na mapie">📍 ustaw antenę</button>
+        ${hasPos(id) && (!sel || refMode === "me") ? `<button data-refdev="${esc(id)}" title="Licz odległości od anteny tej walizki">licz od tej</button>` : ""}
+        ${hasPos(id) ? `<button data-siteclr="1" data-sitedev="${esc(id)}" title="Usuń pozycję anteny tej walizki">usuń</button>` : ""}</span></div>`;
+    }).join("") : `<div class="board site" title="Od tego punktu liczone są odległość i azymut dronów (lista, mapa, historia) oraz położenie z siły sygnału walizki 1">
       <span class="bn">📡 Antena</span>
       <span>pozycja <b style="color:var(--${antSet() ? "ok" : "warn"})">${antSet() ? "ustawiona na mapie" : "jak tablet (GPS / 📍)"}</b></span>
       <span class="acts"><button data-site="1" title="Kliknij, a potem miejsce anteny na mapie">📍 ustaw antenę</button>
-        ${antSet() ? '<button data-siteclr="1" title="Odległość i azymut znowu od tabletu">licz od tabletu</button>' : ""}</span></div>` +
+        ${antSet() ? '<button data-siteclr="1" title="Odległość i azymut znowu od tabletu">licz od tabletu</button>' : ""}</span></div>`) +
     [...sites.values()].sort((a, b) => a.nr - b.nr).map((s) => {
     const age = (Date.now() - s.at) / 1000, p = sitePos(s.nr);
     const bat = s.chg ? "ładowanie ⚡" : s.bat >= 0 ? `${s.bat}%` : "—";
@@ -1269,7 +1288,9 @@ $("devpanel").addEventListener("change", async (e) => {
 $("devpanel").addEventListener("click", (e) => {
   if (e.target.closest("[data-dpclose]")) { $("devpanel").hidden = true; renderBoards(); return; }
   const site = e.target.closest("[data-site]");
-  if (site) { $("devpanel").hidden = true; renderBoards(); startPick(Number(site.dataset.site)); return; }
+  if (site) { $("devpanel").hidden = true; renderBoards(); startPick(Number(site.dataset.site), site.dataset.sitedev); return; }
+  const rd = e.target.closest("[data-refdev]");
+  if (rd) { selectAnt(rd.dataset.refdev); return; }
   // ustawienia LoRa sieci (Heltec-MAIN rozsyła je do walizek)
   const lap = e.target.closest("[data-lapply]");
   if (lap) {
@@ -1309,7 +1330,7 @@ $("devpanel").addEventListener("click", (e) => {
     return;
   }
   const clr = e.target.closest("[data-siteclr]");
-  if (clr) { clearSite(Number(clr.dataset.siteclr)); return; }
+  if (clr) { clearSite(Number(clr.dataset.siteclr), clr.dataset.sitedev); return; }
   const off = e.target.closest("[data-siteoff]");
   if (off) { removeSitePos(Number(off.dataset.siteoff)); return; }
   const fg = e.target.closest("[data-siteforget]");
@@ -1460,8 +1481,11 @@ function render() {
 // ---------------------------------------------------------------- mapa (Leaflet + OpenStreetMap) / radar
 
 let map = null, mapLoading = null, mapFailed = false, autoFit = true;
+const FIT_MIN_M = 1000;  // „Dopasuj” pokazuje co najmniej tyle wokół anteny / Ciebie (bez dronów - sama okolica)
+const ANT_FIT_M = 5000;   // inne anteny mieszczą się w „Dopasuj”, gdy są bliżej niż 5 km od wybranej (dalekie walizki nie oddalają mapy)
+const nearRef = (lat, lon) => { const r = refPt(); return !r || geo(r.lat, r.lon, lat, lon).dist < ANT_FIT_M; };
 let autoFitting = false;  // zmiana widoku przez samo dopasowanie - nie liczy się jako ruch użytkownika
-let picking = false, pickSite = null;  // 📍: czekamy na kliknięcie mapy - moja pozycja albo walizki pickSite
+let picking = false, pickSite = null, pickDev = null;  // pickDev: walizka serwera, której antenę ustawiamy  // 📍: czekamy na kliknięcie mapy - moja pozycja albo walizki pickSite
 const estLayers = new Map();  // klucz drona -> {img, mark} - obszar położenia z sygnału
 const siteLayers = new Map(); // numer walizki -> znacznik
 const srvAntLayers = new Map(); // tryb serwera: pozostałe (niewybrane) walizki -> szary znacznik anteny
@@ -1538,9 +1562,14 @@ async function ensureMap() {
     picking = false;
     document.querySelector(".pickme")?.classList.remove("on");
     map.getContainer().classList.remove("picking");
-    if (pickSite) { setSiteAt(pickSite, e.latlng); $("mapmsg").hidden = true; }
+    if (pickSite) {
+      if (pickDev) { refDev = pickDev; store.set("refDev", refDev); }  // ustawiona antena staje się wybraną (punkt odniesienia)
+      setSiteAt(pickSite, e.latlng, pickDev || undefined);
+      $("mapmsg").hidden = true;
+    }
     else setMeAt(e.latlng);
     pickSite = null;
+    pickDev = null;
   });
   map.on("contextmenu", (e) => {
     L.popup().setLatLng(e.latlng).setContent('<button id="setme">Ustaw tu moją pozycję</button>').openOn(map);
@@ -1602,24 +1631,27 @@ async function ensureMap() {
     if (l.length <= 1) {
       const a = l[0];
       if (a && a.lat != null) goTo(a.lat, a.lon);
+      else if (a && window.RID_SERVER) startPick(1, a.key);
       else alert("Walizka nie ma ustawionej pozycji anteny: dotknij walizki u góry → 📍 ustaw antenę.");
       return;
     }
     if (!antMenu.hidden) { setAntOpen(false); return; }
     antMenu.innerHTML = `<div class="layer-row layers-menu-head"><strong>Anteny walizek</strong></div>` + l.map((a) => `
-      <button type="button" class="antrow ${a.sel ? "active" : ""}" data-ant="${esc(a.key)}" ${a.lat == null ? "disabled" : ""}>
+      <button type="button" class="antrow ${a.sel ? "active" : ""}" data-ant="${esc(a.key)}" ${a.lat == null && !window.RID_SERVER ? "disabled" : ""}>
         <span class="antdot">${a.sel ? "●" : "○"}</span><span><b>${esc(a.name)}</b>${a.sub ? ` <small>${esc(a.sub)}</small>` : ""}<br>
-        <small>${a.lat == null ? "brak pozycji anteny" : me ? `${distText(geo(me.lat, me.lon, a.lat, a.lon).dist)} ode mnie` : "pokaż na mapie"}</small></span></button>`).join("") +
-      (window.RID_SERVER ? '<div class="trafnote">Wybrana walizka jest punktem odniesienia („📡 od anteny”) i to jej zapisuje się pozycję anteny.</div>' : "");
+        <small>${a.lat == null ? (window.RID_SERVER ? "📍 dotknij, żeby ustawić antenę" : "brak pozycji anteny") : me ? `${distText(geo(me.lat, me.lon, a.lat, a.lon).dist)} ode mnie` : "pokaż na mapie"}</small></span></button>`).join("") +
+      (window.RID_SERVER ? '<div class="trafnote">Wybór walizki przełącza liczenie na „📡 od anteny” tej walizki – dla wszystkich dronów, także wykrytych przez inne walizki.</div>' : "");
     setAntOpen(true);
   });
   antMenu.addEventListener("click", (e) => {
     const b = e.target.closest("[data-ant]");
     if (!b || b.disabled) return;
     const a = antList().find((x) => String(x.key) === b.dataset.ant);
-    if (window.RID_SERVER) { refDev = a.key; store.set("refDev", refDev); renderBoards(); render(); if (!$("histview").hidden) renderHist(); }
+    if (window.RID_SERVER && a.lat != null) selectAnt(a.key);
+    else if (window.RID_SERVER) { refDev = a.key; store.set("refDev", refDev); }
     setAntOpen(false);
     if (a.lat != null) goTo(a.lat, a.lon);
+    else if (window.RID_SERVER) startPick(1, a.key);
   });
   document.addEventListener("pointerdown", (e) => { if (!antMenu.hidden && !e.target.closest(".map-menu-anchor")) setAntOpen(false); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") setAntOpen(false); });
@@ -1765,14 +1797,16 @@ function clearSite(nr, dev) {
   renderBoards();
   render();
 }
-async function startPick(nr) {
+async function startPick(nr, dev) {
   const m = await ensureMap();
   if (!m) { alert("Mapa niedostępna - pozycję walizki da GPS węzła albo polecenie GPS <lat> <lon> wysłane do jej Heltec."); return; }
   picking = true;
   pickSite = nr;
+  pickDev = window.RID_SERVER && nr === 1 ? dev || selDev() : null;
   m.getContainer().classList.add("picking");
   $("mapmsg").hidden = false;
-  $("mapmsg").textContent = nr === 1 ? "Kliknij na mapie miejsce anteny (walizka 1, statyw)." : `Kliknij na mapie miejsce walizki ${nr}.`;
+  $("mapmsg").textContent = pickDev ? `Kliknij na mapie miejsce anteny walizki ${srvDevName(pickDev) || pickDev}.`
+    : nr === 1 ? "Kliknij na mapie miejsce anteny (walizka 1, statyw)." : `Kliknij na mapie miejsce walizki ${nr}.`;
 }
 
 // walizki na mapie: przeciągnięcie = ręczna pozycja, dotknięcie / prawy klik = menu (usuń pozycję, powrót do GPS)
@@ -1813,7 +1847,7 @@ function renderSites(pts) {
     if (m._off !== off) { m.setIcon(icon); m._off = off; }  // nowa ikona tylko przy zmianie (przerywałaby przeciąganie)
     m.setTooltipContent(nr === 1 ? `Antena walizki ${window.RID_SERVER ? esc(srvDevName(serverAntId()) || serverAntId() || "") : "1"} - od niej liczone są odległość i azymut dronów<br>dotknij - menu, przeciągnij - przesuń`
       : `Walizka ${nr} · pozycja: ${p.src}${off ? " · brak raportów" : ""}<br>dotknij - menu (usuń pozycję), przeciągnij - przesuń`);
-    pts.push([p.lat, p.lon]);
+    if (nr === 1 || nearRef(p.lat, p.lon)) pts.push([p.lat, p.lon]);
   }
   for (const [nr, m] of siteLayers) if (!seen.has(nr)) { m.remove(); siteLayers.delete(nr); }
   if (!window.RID_SERVER) return;
@@ -1825,13 +1859,13 @@ function renderSites(pts) {
     if (!m) {
       m = L.marker([serverPos[id].lat, serverPos[id].lon], { zIndexOffset: 400,
         icon: L.divIcon({ className: "", iconSize: [26, 22], iconAnchor: [13, 11], html: '<div class="sicon other">📡</div>' }) }).addTo(map);
-      m.on("click", () => { refDev = id; store.set("refDev", id); renderBoards(); render(); });
+      m.on("click", () => selectAnt(id));
       m.bindTooltip("");
       srvAntLayers.set(id, m);
     }
     m.setLatLng([serverPos[id].lat, serverPos[id].lon]);
-    m.setTooltipContent(`Antena walizki ${esc(srvDevName(id) || id)}<br>dotknij - licz odległości od tej walizki`);
-    pts.push([serverPos[id].lat, serverPos[id].lon]);
+    m.setTooltipContent(`Antena walizki ${esc(srvDevName(id) || id)}<br>dotknij - licz odległości od tej anteny`);
+    if (nearRef(serverPos[id].lat, serverPos[id].lon)) pts.push([serverPos[id].lat, serverPos[id].lon]);
   }
   for (const [id, m] of srvAntLayers) if (!seenS.has(id)) { m.remove(); srvAntLayers.delete(id); }
 }
@@ -1926,7 +1960,7 @@ function renderMap(list) {
     g.track.setLatLngs(d.track || []).setStyle({ color });
     g.drone.setLatLng([d.lat, d.lon]).setIcon(droneIcon(d, tag)).setOpacity(age > STALE_S ? 0.5 : 1);
     g.drone.setTooltipContent(`${esc(mapLabel(d))}<br>↑${fmt(d.h ?? d.alt, " m")}${RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac) != null ? ` · AGL ${fmt(RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac), " m")}` : ""}${refPt() ? (() => { const g = geo(refPt().lat, refPt().lon, d.lat, d.lon); return ` · ↔${distText(g.dist)} ${cardinal(g.brg)} ${Math.round(g.brg)}°`; })() : ""}${d.olat !== undefined ? `<br>🎮 ${distText(geo(d.lat, d.lon, d.olat, d.olon).dist)}` : ""}`);
-    pts.push([d.lat, d.lon]);
+    if (age <= STALE_S) pts.push([d.lat, d.lon]);  // „Dopasuj”: tylko aktywne drony (nieaktywne nie oddalają mapy)
     if (d.olat !== undefined) {
       if (!g.op) {
         g.op = L.marker([d.olat, d.olon], { icon: L.divIcon({ className: "", iconSize: [14, 14], html: '<div class="oicon"></div>' }) })
@@ -1935,7 +1969,7 @@ function renderMap(list) {
       }
       g.op.setLatLng([d.olat, d.olon]);
       g.link.setLatLngs([[d.olat, d.olon], [d.lat, d.lon]]);
-      pts.push([d.olat, d.olon]);
+      if (age <= STALE_S) pts.push([d.olat, d.olon]);
     }
   }
   for (const [k, g] of mapLayers) {
@@ -1965,6 +1999,9 @@ function renderMap(list) {
   }
   if (autoFit && pts.length) {
     const b = L.latLngBounds(pts);
+    // zawsze co najmniej okolica punktu odniesienia (ok. zasięg odbioru Remote ID), a nie maksymalne przybliżenie na samą antenę
+    const r = refPt();
+    if (r) b.extend(L.latLng(r.lat, r.lon).toBounds(FIT_MIN_M * 2));
     if (!map.getBounds().contains(b) || map.getZoom() < 10) {
       autoFitting = true;
       map.fitBounds(b.pad(0.2), { maxZoom: 17, animate: false });
