@@ -26,7 +26,24 @@
     border-bottom: 1px solid var(--line); }
   h1 { font-size: 15px; margin: 0; white-space: nowrap; }
   h1 .logo { width: 24px; height: 24px; vertical-align: -6px; margin-right: 6px; border-radius: 6px; }
-  header > button { padding: 6px 9px; }
+  header > button { padding: 5px 10px; font-size: 13px; }
+  /* pasek jak w DroneHub DQ (Layout.tsx / styles.css): marka, statusy z kropką, menu użytkownika „login ▾” */
+  h1.brand { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 700; }
+  h1.brand .logo { width: auto; height: 28px; margin: 0; border-radius: 4px; vertical-align: 0; }
+  h1.brand small { color: var(--accent); font-weight: 600; font-size: inherit; }
+  #gps { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; cursor: pointer; padding: 0 4px; }
+  #gps::before { content: ""; width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 0 3px rgba(34, 197, 94, .18); }
+  #gps.manual::before { background: var(--warn); box-shadow: 0 0 0 3px rgba(245, 158, 11, .18); }
+  #gps.gpsbad { color: var(--text); font-weight: 600; }
+  #gps.gpsbad::before { background: var(--bad); box-shadow: 0 0 0 3px rgba(239, 68, 68, .25); animation: gpsblink 1s steps(2, start) infinite; }
+  .user-menu { position: relative; }
+  .user-menu > button { background: transparent; border-color: transparent; color: var(--muted); padding: 3px 8px; font-size: 12px; }
+  .user-menu > button:hover { color: var(--text); border-color: var(--line-strong); }
+  .user-menu .menu { position: absolute; right: 0; top: calc(100% + 6px); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .45); min-width: 240px; padding: 6px; z-index: 1100; }
+  .user-menu .menu a { display: block; padding: 7px 10px; color: var(--text); border-radius: 5px; text-decoration: none; font-size: 14px; }
+  .user-menu .menu a:hover { background: var(--panel2); }
+  .user-menu .menu-head { padding: 6px 10px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; color: var(--muted); font-size: 12px; }
   button { background: var(--panel2); color: var(--text); border: 1px solid var(--line-strong); border-radius: 5px; font-weight: 500;
     padding: 9px 13px; font-size: 14px; cursor: pointer; }
   button:hover:not(:disabled) { border-color: var(--accent); }
@@ -331,9 +348,9 @@
 </head>
 <body>
 <header>
-  <h1 title="Dron Detector, wersja strony 1.0"><img src="favicon.png" alt="" class="logo">RID</h1>
+  <h1 class="brand" title="Dron Detector, wersja strony 1.0"><img src="favicon.png" alt="" class="logo">Dron Detector <small>RID</small></h1>
   <div id="boards"><span id="noboard" class="pill off">nie połączono</span></div>
-  <span id="gps" class="pill gpsbad">GPS: —</span>
+  <span id="gps" class="gpsbad">GPS: —</span>
   <button id="connect" class="primary">Połącz</button>
   <button id="disconnectall" disabled>Rozłącz</button>
   <button id="addboard" disabled title="Dodaj płytkę">+ płytka</button>
@@ -979,7 +996,7 @@ function applyManualMe() {
   me = { lat: manualMe.lat, lon: manualMe.lon, acc: 0 };
   $("gps").textContent = "GPS: ręcznie";
   $("gps").title = "Pozycja ustawiona ręcznie na mapie - kliknij, żeby wrócić do GPS";
-  $("gps").classList.remove("gpsbad");
+  $("gps").classList.remove("gpsbad"); $("gps").classList.add("manual");
   document.querySelector(".pickclear")?.removeAttribute("hidden");
 }
 applyManualMe();
@@ -991,7 +1008,7 @@ function clearManualMe(ask) {
   me = null;
   $("gps").textContent = "GPS: —";
   $("gps").title = "";
-  $("gps").classList.add("gpsbad");
+  $("gps").classList.add("gpsbad"); $("gps").classList.remove("manual");
   startGps();
   document.querySelector(".pickclear")?.setAttribute("hidden", "");
   render();
@@ -1005,7 +1022,7 @@ function startGps() {
     if (manualMe) return;
     me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
     $("gps").textContent = `GPS: ±${Math.round(me.acc)} m`;
-    $("gps").classList.remove("gpsbad");
+    $("gps").classList.remove("gpsbad", "manual");
     scheduleRender();
   }, () => { if (!manualMe) { $("gps").textContent = "GPS: brak dostępu"; $("gps").classList.add("gpsbad"); } },
   { enableHighAccuracy: true, maximumAge: 5000 });
@@ -2697,16 +2714,19 @@ async function serverStart() {
       if (d.online === false) { sb.offline = true; setConn(sb, "offline - brak połączenia walizki", "off"); }
       if (d.lat != null) serverPos[d.id] = { lat: d.lat, lon: d.lon };
     }
-    const hdr = document.querySelector("header");
-    for (const [href, text, title] of [["/konto", `👤 ${me.login}`, `Moje konto: hasło, logowanie dwuetapowe (grupa ${me.group})`],
-      ...(me.master ? [["/panel", "⚙ Panel", "Grupy, konta i walizki"]] : []), ["/logout", "Wyloguj", ""]]) {
-      const a = document.createElement("a");
-      a.href = href;
-      a.className = "pill";
-      a.textContent = text;
-      a.title = title;
-      hdr.appendChild(a);
-    }
+    // menu użytkownika jak w DH: „login ▾” → Moje konto / Panel / Wyloguj
+    const um = document.createElement("div");
+    um.className = "user-menu";
+    um.innerHTML = `<button type="button" aria-haspopup="menu" aria-expanded="false">${esc(me.login)} ▾</button>
+      <div class="menu" role="menu" hidden><div class="menu-head">${esc(me.login)} · ${me.master ? "główny administrator" : "grupa " + esc(me.group || "")}</div>
+      <a role="menuitem" href="/konto">Moje konto: hasło i 2FA</a>${me.master ? '<a role="menuitem" href="/panel">Panel: grupy, konta i walizki</a>' : ""}
+      <a role="menuitem" href="/logout">Wyloguj</a></div>`;
+    const ub = um.querySelector("button"), menu = um.querySelector(".menu");
+    const setMenu = (open) => { menu.hidden = !open; ub.setAttribute("aria-expanded", open); };
+    ub.onclick = (e) => { e.stopPropagation(); setMenu(menu.hidden); };
+    menu.onmouseleave = () => setMenu(false);
+    document.addEventListener("click", (e) => { if (!um.contains(e.target)) setMenu(false); });
+    document.querySelector("header").appendChild(um);
   } catch { location.href = "/login"; return; }
   serverConnect();
 }
