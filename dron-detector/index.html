@@ -199,17 +199,53 @@
     font-size: 12px; line-height: 1.5; }
   .trafinfo small { color: var(--muted); }
   /* pasek mapy: mapa bazowa i „◫ Warstwy” jak w DroneHub (MapLayers.tsx) */
-  .maptb { display: flex; gap: 6px; align-items: flex-start; }
+  .maptb { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  /* pasek mapy po prawej nie najeżdża na „Dopasuj” - na wąskiej mapie zawija się do drugiego wiersza */
+  #map .leaflet-top.leaflet-right { left: 130px; display: flex; flex-direction: column; align-items: flex-end; }
   .maptb select, .maptb .btn { height: 30px; box-sizing: border-box; padding: 0 10px; font: 500 12.5px/1 inherit; font-family: inherit;
     background: var(--panel2); color: var(--text); border: 1px solid var(--line-strong); border-radius: 5px; cursor: pointer; }
   .maptb select { max-width: 160px; padding: 0 6px; }
   .maptb .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   .maptb .btn.active { border-color: var(--accent); color: var(--accent); }
   .map-menu-anchor { position: relative; }
+  /* widok 3D (map3d.js, MapLibre) nad mapą Leaflet */
+  #map3d { position: absolute; inset: 0; z-index: 1200; background: #0b0f13; }
+  #map3d[hidden] { display: none; }
+  /* w 3D pasek mapy (prawy górny róg Leafleta) i „Dopasuj” zostają nad widokiem 3D; warstwy ruchu lotniczego są tylko w 2D */
+  #mapwrap.m3on .leaflet-top.leaflet-right, #mapwrap.m3on #fit { z-index: 1300; }
+  #mapwrap.m3on .map-menu-anchor:has(#laybtn) { display: none; }
+  #map3d .maplibregl-ctrl-top-left { top: 0; left: 0; }
+  .m3drone { position: relative; width: 30px; height: 30px; cursor: pointer; }
+  .m3drone svg { display: block; width: 30px; height: 30px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .7)); }
+  .m3drone.sel::before { content: ""; position: absolute; inset: -7px; border: 2.5px solid #38bdf8; border-radius: 50%;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, .25); }
+  .m3drone.stale { opacity: .55; }
+  .m3lbl { position: absolute; left: 36px; top: 50%; transform: translateY(-50%); background: rgba(15, 21, 28, .88); color: var(--text);
+    border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .m3lbl small { color: var(--muted); font-weight: 400; }
+  .m3drone.sel .m3lbl { border-color: var(--accent); color: var(--accent); }
+  .m3drone.left .m3lbl { left: auto; right: 36px; }
+  .m3ant { font-size: 16px; background: #0a0e13; border: 2px solid var(--line-strong); border-radius: 6px; padding: 0 3px; }
+  .m3ant.sel { border-color: var(--accent); }
+  .m3op { width: 12px; height: 12px; background: var(--op); border: 2px solid #000; cursor: default; }
+  .m3me { width: 14px; height: 14px; border-radius: 50%; background: #38bdf8; border: 2px solid #fff; box-shadow: 0 0 0 4px rgba(56, 189, 248, .25); }
   .map-menu { position: absolute; top: calc(100% + 6px); right: 0; min-width: 230px; width: min(320px, 82vw); max-height: 70vh; overflow-y: auto;
     display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: rgba(15, 21, 28, .96); color: var(--text);
     border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow); font-size: 13px; cursor: default; }
   .map-menu[hidden] { display: none; }
+  .orow { display: flex; gap: 6px; align-items: flex-start; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; line-height: 1.35; }
+  .orow > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .orow small { color: var(--muted); }
+  .maptb .orow .obtn { flex: none; height: 24px; padding: 0 7px; font-size: 12px; }
+  .obadge { display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--muted); margin-left: 4px; }
+  .oadd small { color: var(--muted); font-weight: 400; }
+  .oadd { display: grid; gap: 6px; margin-top: 8px; }
+  .maptb .oadd .btn { display: flex; flex-direction: column; justify-content: center; gap: 1px; height: auto; min-height: 30px; padding: 5px 10px;
+    white-space: normal; text-align: center; line-height: 1.3; }
+  .maptb .map-menu { z-index: 20; background: var(--bg-elev); }  /* otwarte menu nad drugim wierszem paska (zawinięte przyciski), pełne tło */
+  #orthomenu { overflow-x: hidden; }
+  #orthost { font-size: 12px; color: var(--accent); min-height: 0; }
+  #orthost.err { color: var(--bad); }
   .antrow { display: flex; gap: 8px; align-items: flex-start; text-align: left; width: 100%; padding: 6px 8px; font-size: 13px; line-height: 1.35;
     background: transparent; border: 1px solid transparent; border-radius: 5px; color: var(--text); cursor: pointer; }
   .antrow:hover:not(:disabled) { background: var(--panel2); border-color: var(--line-strong); }
@@ -237,7 +273,7 @@
   .leaflet-container a.leaflet-popup-close-button { color: var(--muted); }
   .leaflet-tooltip.trlbl { font-size: 11px; padding: 1px 4px; }
   .tsw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid #000; }
-  #replay { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1000; background: rgba(15, 21, 28, .93);
+  #replay { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1300; background: rgba(15, 21, 28, .93);
     border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; color: var(--text); font-size: 13px; }
   #replay .rph { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
   #replay .rpc { display: flex; gap: 8px; align-items: center; }
@@ -277,6 +313,8 @@
   #map.picking, #map.picking .leaflet-interactive { cursor: crosshair; }
   .dicon svg { width: 30px; height: 30px; filter: drop-shadow(0 0 2px #000); }
   .oicon { width: 14px; height: 14px; background: var(--op); border: 2px solid #000; }
+  .leaflet-tooltip.selline { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .leaflet-tooltip.selline small { color: var(--muted); font-weight: 400; }
   .leaflet-tooltip.lbl { background: rgba(15, 21, 28, .85); color: var(--text); border: 1px solid var(--line);
     font: 11px ui-monospace, Consolas, monospace; padding: 1px 5px; box-shadow: none; }
   .leaflet-tooltip.lbl::before { display: none; }
@@ -412,6 +450,8 @@
 </main>
 
 <script src="agl.js"></script>
+<script src="ortho.js"></script>
+<script src="map3d.js"></script>
 <script src="lok.js"></script>
 <script src="k5.js"></script>
 <script src="hist.js"></script>
@@ -1598,9 +1638,12 @@ async function ensureMap() {
   const tb = L.control({ position: "topright" });
   tb.onAdd = () => {
     const d = L.DomUtil.create("div", "maptb");
-    d.innerHTML = `<button class="btn" id="mebtn" title="Pokaż na mapie moją pozycję (GPS albo ustawioną 📍)">◎ Moja pozycja</button>
+    d.innerHTML = `<button class="btn" id="btn3d" title="Widok 3D: teren i drony na swojej wysokości nad terenem (jak w DroneHub)">3D</button>
+      <button class="btn" id="mebtn" title="Pokaż na mapie moją pozycję (GPS albo ustawioną 📍)">◎ Moja pozycja</button>
       <div class="map-menu-anchor"><button class="btn" id="antbtn" aria-expanded="false" title="Pokaż antenę walizki na mapie">📡 Antena</button>
       <div class="map-menu" id="antmenu" role="dialog" aria-label="Anteny walizek" hidden></div></div>
+      <div class="map-menu-anchor"><button class="btn" id="orthobtn" aria-expanded="false" title="Własna ortofotomapa i model budynków i drzew (3D)">🗺 Ortofoto</button>
+      <div class="map-menu layers-menu" id="orthomenu" role="dialog" aria-label="Ortofotomapa i model pokrycia terenu" hidden></div></div>
       <select id="basesel" aria-label="Mapa bazowa" title="Mapa bazowa">${Object.keys(bases).map((n) =>
       `<option ${n === baseName ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>` + (overlays ? `<div class="map-menu-anchor">
       <button class="btn" id="laybtn" aria-expanded="false" title="Warstwy nad mapą bazową (ruch lotniczy)">◫ Warstwy (0/0)</button>
@@ -1619,11 +1662,24 @@ async function ensureMap() {
   };
   tb.addTo(map);
   // „◎ Moja pozycja” i „📡 Antena”: przesunięcie mapy (wyłącza automatyczne dopasowanie, „Dopasuj” je przywraca)
-  const goTo = (lat, lon) => { autoFit = false; map.setView([lat, lon], Math.max(map.getZoom(), 16)); };
+  const goTo = (lat, lon) => { autoFit = false; map.setView([lat, lon], Math.max(map.getZoom(), 16)); RidMap3d.flyTo(lat, lon, Math.max(map.getZoom(), 16)); };
   $("mebtn").addEventListener("click", () => {
     if (me) goTo(me.lat, me.lon);
     else alert("Brak Twojej pozycji: zezwól stronie na lokalizację (GPS) albo ustaw ją ręcznie przyciskiem 📍 na mapie.");
   });
+  $("btn3d").addEventListener("click", async () => {
+    if (RidMap3d.isOpen()) { RidMap3d.close(); return; }  // „3D” podświetlone w widoku 3D - ponowne kliknięcie wraca do 2D
+    const x = expanded && drones.get(expanded), c = map.getCenter();
+    const at = x && x.lat !== undefined ? { lat: x.lat, lon: x.lon } : { lat: c.lat, lon: c.lng };
+    try {
+      await RidMap3d.open($("mapwrap"), { lat: at.lat, lon: at.lon, zoom: Math.min(Math.max(map.getZoom(), 13), 17), base: baseName,
+        onClose: (v) => { set3d(false); if (v) { autoFit = false; map.setView([v.lat, v.lon], Math.round(v.zoom)); } render(); } });
+      set3d(true);
+      render();
+    } catch (e) { alert(`Widok 3D niedostępny: ${e.message || e}`); }
+  });
+  const set3d = (on) => { $("mapwrap").classList.toggle("m3on", on); $("btn3d").classList.toggle("active", on);
+    $("btn3d").title = on ? "Wróć do zwykłej mapy 2D" : "Widok 3D: teren i drony na swojej wysokości nad terenem (jak w DroneHub)"; };
   const antMenu = $("antmenu"), antBtn = $("antbtn");
   const setAntOpen = (on) => { antMenu.hidden = !on; antBtn.setAttribute("aria-expanded", on ? "true" : "false"); };
   antBtn.addEventListener("click", () => {
@@ -1655,11 +1711,77 @@ async function ensureMap() {
   });
   document.addEventListener("pointerdown", (e) => { if (!antMenu.hidden && !e.target.closest(".map-menu-anchor")) setAntOpen(false); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") setAntOpen(false); });
+  // „🗺 Ortofoto”: własna ortofotomapa (zdjęcie na mapie 2D i na terenie w 3D) i model pokrycia terenu NMPT / DSM
+  // (budynki i drzewa w widoku 3D) - pliki czyta i przechowuje ortho.js, tylko w tej przeglądarce
+  const orthoMenu = $("orthomenu"), orthoBtn = $("orthobtn"), orthoLayers = new Map();
+  map.createPane("ortho").style.zIndex = 250;  // nad mapą bazową, pod trasami i dronami
+  let orthoBusy = false, orthoMsg = "", orthoErr = false;
+  const fileIn = (accept, multi) => { const i = document.createElement("input"); i.type = "file"; i.accept = accept; i.multiple = multi; i.hidden = true; document.body.appendChild(i); return i; };
+  const orthoFile = fileIn(".tif,.tiff", false), dsmFile = fileIn(".tif,.tiff,.asc,.prj", true);
+  const drawOrtho2d = () => {
+    const want = new Map(RidOrtho.orthos().map((o) => [o.id, o]));
+    for (const [id, l] of orthoLayers) if (!want.has(id)) { map.removeLayer(l); orthoLayers.delete(id); }
+    for (const [id, o] of want) if (!orthoLayers.has(id)) {
+      const [w, s, e, n] = o.bbox;
+      orthoLayers.set(id, L.imageOverlay(o.url, [[s, w], [n, e]], { pane: "ortho", interactive: false }).addTo(map));
+    }
+  };
+  const paintOrtho = () => {
+    const l = RidOrtho.list(), dis = orthoBusy ? "disabled" : "";
+    orthoMenu.innerHTML = `<div class="layer-row layers-menu-head"><strong>Ortofotomapa i budynki 3D</strong><button class="info-tip" id="orthoinfo" title="Opis">i</button></div>
+      <div class="info-box" id="orthoinfobox" hidden>Ortofotomapa to zdjęcie - leży na mapie 2D i na terenie w widoku 3D.
+        Budynki i drzewa w 3D daje model pokrycia terenu (NMPT / DSM): zapisują go programy do zdjęć z drona (WebODM, Pix4D,
+        DJI Terra - zwykle plik „dsm.tif” obok ortofotomapy), a dla Polski można go pobrać z Geoportalu (NMPT, plik ASC albo GeoTIFF).
+        Pliki zostają tylko w tej przeglądarce, nie trafiają na serwer. Duże pliki są zmniejszane: zdjęcie do 4096 px, model do 2048 punktów na bok.</div>
+      ${l.length ? l.map((o) => `<div class="orow"><input type="checkbox" data-oon="${o.id}" ${o.on ? "checked" : ""} title="Pokazuj">
+        <span><b>${esc(o.name)}</b><span class="obadge">${o.kind === "dsm" ? "budynki i drzewa 3D" : "zdjęcie"}</span><br><small>${esc(o.info || "")}</small></span>
+        <button class="btn obtn" data-ofly="${o.id}" title="Pokaż na mapie">Pokaż</button><button class="btn obtn" data-odel="${o.id}" title="Usuń z tej przeglądarki">✕</button></div>`).join("")
+        : '<div class="trafnote" style="border:0;margin:0">Nic nie wczytano.</div>'}
+      <div class="oadd"><button class="btn" id="orthoadd" ${dis}><span>+ Ortofotomapa</span><small>zdjęcie GeoTIFF</small></button>
+        <button class="btn" id="dsmadd" ${dis}><span>+ Budynki i drzewa 3D</span><small>model NMPT / DSM: GeoTIFF albo ASC</small></button></div>
+      <div id="orthost" class="${orthoErr ? "err" : ""}">${esc(orthoMsg)}</div>`;
+  };
+  const setOrthoOpen = (on) => { orthoMenu.hidden = !on; orthoBtn.setAttribute("aria-expanded", on ? "true" : "false"); if (on) { setAntOpen(false); paintOrtho(); } };
+  const showBox = ([w, s, e, n]) => { autoFit = false; map.fitBounds([[s, w], [n, e]], { maxZoom: 18 }); RidMap3d.fitBounds([w, s, e, n]); };
+  const orthoRun = async (fn, arg) => {
+    orthoBusy = true; orthoErr = false; orthoMsg = "Wczytuję…"; paintOrtho();
+    try {
+      const it = await fn(arg, (t) => { orthoMsg = t; const st = $("orthost"); if (st) st.textContent = t; });
+      orthoMsg = `Wczytano: ${it.name}`;
+      showBox(it.bbox);
+    } catch (e) { orthoErr = true; orthoMsg = `Nie udało się wczytać: ${e.message || e}`; }
+    orthoBusy = false;
+    if (!orthoMenu.hidden) paintOrtho();
+  };
+  orthoBtn.addEventListener("click", () => setOrthoOpen(orthoMenu.hidden));
+  orthoMenu.addEventListener("click", (e) => {
+    const t = e.target;
+    if (t.id === "orthoinfo") { $("orthoinfobox").hidden = !$("orthoinfobox").hidden; return; }
+    if (t.id === "orthoadd") { orthoFile.value = ""; orthoFile.click(); return; }
+    if (t.id === "dsmadd") { dsmFile.value = ""; dsmFile.click(); return; }
+    const o = RidOrtho.list().find((x) => x.id === (t.dataset.ofly || t.dataset.odel));
+    if (o && t.dataset.ofly) showBox(o.bbox);
+    if (o && t.dataset.odel && confirm(`Usunąć „${o.name}” z tej przeglądarki?`)) RidOrtho.remove(o.id);
+  });
+  orthoMenu.addEventListener("change", (e) => { if (e.target.dataset.oon) RidOrtho.toggle(e.target.dataset.oon, e.target.checked); });
+  orthoFile.addEventListener("change", () => { if (orthoFile.files[0]) orthoRun(RidOrtho.addOrtho, orthoFile.files[0]); });
+  dsmFile.addEventListener("change", () => { if (dsmFile.files.length) orthoRun(RidOrtho.addDsm, [...dsmFile.files]); });
+  document.addEventListener("pointerdown", (e) => { if (!orthoMenu.hidden && !e.target.closest("#orthomenu, #orthobtn")) setOrthoOpen(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !orthoMenu.hidden) setOrthoOpen(false); });
+  RidOrtho.onChange(() => {
+    drawOrtho2d();
+    RidMap3d.refresh();
+    const n = RidOrtho.list().filter((o) => o.on).length;
+    orthoBtn.classList.toggle("active", n > 0);
+    if (!orthoMenu.hidden && !orthoBusy) paintOrtho();
+  });
+  RidOrtho.init();
   $("basesel").addEventListener("change", (e) => {
     map.removeLayer(bases[baseName]);
     baseName = e.target.value;
     bases[baseName].addTo(map);
     store.set("rid-base", baseName);
+    RidMap3d.setBase(baseName);
   });
   if (overlays) {
     const menu = $("laymenu"), btn = $("laybtn");
@@ -1677,6 +1799,7 @@ async function ensureMap() {
     });
     trafficInfoUpdate();
   }
+  map.on("zoomend", () => { if (selLine) render(); });  // podpis linii do drona: pokaż / schowaj po zmianie przybliżenia
   map.on("dragstart", () => { autoFit = false; });  // użytkownik przesuwa mapę - nie przeskakujemy
   map.on("zoomstart", () => { if (!autoFitting) autoFit = false; });  // użytkownik przybliża / oddala - też zostawiamy jego widok
   return map;
@@ -1914,10 +2037,33 @@ function droneIcon(d, tag) {
 }
 
 // wybór na liście <-> na mapie: niebieski pierścień wokół drona (albo środka obszaru położenia) i obramowana karta
-let selRing = null, panToSel = false;
+let selRing = null, selLine = null, selLivePos = null, panToSel = false;
+// linia od punktu odniesienia (Ty albo antena - przełącznik nad listą) do zaznaczonego drona, z odległością i kierunkiem:
+// na żywo do zaznaczonego drona, w historii do ostatniej pozycji zaznaczonego drona, przy odtwarzaniu - do jadącej ikony
+function updateSelLine() {
+  if (!map) return;
+  const h = dirTarget();
+  const pos = h && h.d.lat != null ? [h.d.lat, h.d.lon] : h ? null : selLivePos;
+  const r = refPt();
+  if (!pos || !r) { selLine?.remove(); selLine = null; return; }
+  const g = geo(r.lat, r.lon, pos[0], pos[1]);
+  if (!selLine) {
+    // od razu z końcami: stały podpis na pustej linii rzuca błąd w Leaflet (brak środka linii)
+    selLine = L.polyline([[r.lat, r.lon], pos], { color: "#38bdf8", weight: 2.5, opacity: 0.9, dashArray: "8 6", interactive: false }).addTo(map);
+    selLine.bindTooltip("", { permanent: true, direction: "center", className: "lbl selline" });
+  }
+  selLine.setLatLngs([[r.lat, r.lon], pos]);
+  selLine.setTooltipContent(`${distText(g.dist)} · ${cardinal(g.brg)} ${Math.round(g.brg)}° <small>${refName().short}${h ? (rp ? " · odtwarzanie" : " · ostatnia pozycja") : ""}</small>`);
+  // podpis na środku linii tylko przy dłuższej linii na ekranie (krótka - nachodziłby na podpis drona; odległość jest na karcie)
+  const px = map.latLngToContainerPoint([r.lat, r.lon]).distanceTo(map.latLngToContainerPoint(pos));
+  if (px > 170) selLine.openTooltip(L.latLng((r.lat + pos[0]) / 2, (r.lon + pos[1]) / 2));
+  else selLine.closeTooltip();
+}
 function renderSel(list) {
   const x = expanded && list.find((i) => i.k === expanded);
   const pos = !x ? null : x.d.lat !== undefined ? [x.d.lat, x.d.lon] : x.est && !x.est.ring ? [x.est.lat, x.est.lon] : null;
+  selLivePos = pos;
+  updateSelLine();
   if (!pos) { selRing?.remove(); selRing = null; panToSel = false; return; }
   if (!selRing) selRing = L.circleMarker(pos, { radius: 21, color: "#38bdf8", weight: 3, fill: false, interactive: false }).addTo(map);
   selRing.setLatLng(pos).bringToFront();
@@ -1926,6 +2072,46 @@ function renderSel(list) {
     autoFit = false;
     if (!map.getBounds().pad(-0.15).contains(pos)) map.panTo(pos);
   }
+}
+
+// dane do widoku 3D: drony z pozycją na wysokości nad terenem (AGL z GUGiK, bez niego wysokość nad startem z Remote ID)
+function render3d(list) {
+  const h3 = dirTarget(), selPos = h3 && h3.d.lat != null ? [h3.d.lat, h3.d.lon] : h3 ? null : selLivePos, r = refPt();
+  const histOn = !$("histview").hidden;
+  // wysokość punktu z historii: AGL z GUGiK z wysokości geodezyjnej (q[4]), bez niej wysokość nad startem (q[3])
+  const hA = (q, id) => q[4] != null ? RidAgl.agl(q[1], q[2], q[4], id) : null;
+  // nad poziomem morza (AGL + teren GUGiK) - dla widoku 3D z własnym modelem pokrycia terenu (dachy, drzewa)
+  const abs = (lat, lon, agl, id) => { if (agl == null) return null; const g = RidAgl.ground(lat, lon, id); return g != null ? agl + g : null; };
+  const drones3 = histOn ? [] : list.filter((x) => x.d.lat !== undefined).map(({ k, d, tag, age }) => {
+    const agl = RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac);
+    return { k, lat: d.lat, lon: d.lon, agl, amsl: abs(d.lat, d.lon, agl, d.id || d.mac), rel: d.h ?? null, color: TAG_COLOR[tag] || "#f59e0b",
+      label: esc(mapLabel(d)), sel: k === expanded, stale: age > STALE_S, track: d.track, trk: d.trk,
+      op: d.olat != null ? [d.olat, d.olon] : null };
+  });
+  const hist3 = [];
+  if (histOn) {
+    for (const f of histCache.filter((x) => histShown.has(x.id) && x.pts.length)) hist3.push({ color: colorOf(f.id), label: esc(shortName(f)), op: f.opLat != null ? [f.opLat, f.opLon] : null, pts: f.pts.map((q) => { const a = hA(q, f.uid || f.mac); return [q[1], q[2], a, q[3] ?? null, abs(q[1], q[2], a)]; }) });
+    if (h3 && h3.d.lat != null) {  // zaznaczony dron z historii (ostatnia pozycja) albo jadący przy odtwarzaniu
+      const f = rp ? rp.f : histCache.filter((x) => x.key === histSel && x.pts.length).sort((x, y) => x.last - y.last).pop();
+      const q = rp ? null : f?.pts[f.pts.length - 1];
+      // odtwarzanie: wysokość nad startem płynnie między punktami (jak na pasku odtwarzania), AGL przesunięte o tę samą różnicę
+      const ra = rp ? replayAt(rp.t) : null, qq = q || (ra ? rp.f.pts[ra.i] : null), id = f ? f.uid || f.mac : null;
+      const relH = ra ? ra.h ?? null : qq ? qq[3] ?? null : h3.d.h ?? null, aq = qq ? hA(qq, id) : null;
+      const ah = aq != null && ra && relH != null && qq[3] != null ? aq + relH - qq[3] : aq;
+      drones3.push({ k: "hist", lat: h3.d.lat, lon: h3.d.lon, rel: relH, agl: ah, amsl: abs(h3.d.lat, h3.d.lon, ah),
+        base: f && f.pts.length ? [f.pts[0][1], f.pts[0][2]] : null, op: h3.d.olat != null ? [h3.d.olat, h3.d.olon] : null, color: f ? colorOf(f.id) : TAG_COLOR[h3.tag] || "#f59e0b",
+        label: esc(names[h3.d.id] || h3.d.id || "dron") + (rp ? " ▶" : ""), sel: true, stale: false,
+        trk: rp ? replayAt(rp.t).brg : f && f.pts.length > 1 ? brgOf(f.pts[f.pts.length - 2], f.pts[f.pts.length - 1]) : undefined });
+    }
+  }
+  RidMap3d.update({
+    drones: drones3,
+    hist: hist3,
+    ants: antList().filter((a) => a.lat != null),
+    me: me ? { lat: me.lat, lon: me.lon } : null,
+    sel: selPos && r ? { from: [r.lat, r.lon], to: selPos } : null,
+    onPick: (k) => focusCard(k),
+  });
 }
 
 let layerClickAt = 0;  // dotknięcie drona na mapie - kliknięcie mapy (pod spodem) w tej samej chwili nie odznacza
@@ -1981,6 +2167,7 @@ function renderMap(list) {
   renderEstimates(list, pts);
   renderAircraft(pts);
   renderSel(list);
+  if (RidMap3d.isOpen()) render3d(list);
   if (me) {
     if (!meMarker) {
       meCircle = L.circle([me.lat, me.lon], { radius: me.acc, color: "#38bdf8", weight: 1, fillOpacity: 0.08 }).addTo(map);
@@ -2180,6 +2367,7 @@ $("fit").addEventListener("click", () => {
   autoFit = true;
   if (map) { autoFitting = true; map.setZoom(5, { animate: false }); autoFitting = false; }
   render();
+  if (map && RidMap3d.isOpen()) { const c = map.getCenter(); RidMap3d.flyTo(c.lat, c.lng, Math.min(map.getZoom(), 17)); }  // w 3D: ten sam kadr co 2D
 });
 
 // ---- kierunek do drona: zaznaczony na liście / mapie, bez zaznaczenia - najbliższy z pozycją
@@ -2223,6 +2411,8 @@ function dirTarget() {
 }
 function renderDir(list) {
   if (list) dirList = list; else list = dirList;
+  updateSelLine();
+  if (RidMap3d.isOpen() && map && list) render3d(list);
   const a = refPt();
   $("dirref").textContent = a ? refName().short : "";
   const hist = dirTarget();
