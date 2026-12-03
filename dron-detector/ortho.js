@@ -5,7 +5,8 @@
 // Tam, gdzie jest model, teren widoku 3D bierze wysokości z niego (budynki, drzewa), dalej - zwykły teren (Terrarium).
 // Pliki: GeoTIFF w PL-1992, PL-2000, UTM, WGS-84 albo Web Mercator; ASC z Geoportalu (PL-1992 / PL-2000, rozpoznawane
 // po współrzędnych albo z pliku .prj). Przy wczytaniu przeliczane na siatkę w stopniach (zdjęcie najwyżej 4096 px na bok,
-// model 2048) i zapisywane w tej przeglądarce (IndexedDB) - nie trafiają na serwer, zostają po odświeżeniu strony.
+// model 2048). Ze stroną serwera wynik idzie na serwer (/api/ortho) - widzi go cała grupa na każdym urządzeniu;
+// bez serwera (strona z Bluetooth) zapis w tej przeglądarce (IndexedDB). Włączenie / wyłączenie - osobno w każdej przeglądarce.
 // Biblioteki geotiff.js i proj4 ładowane dopiero przy wczytywaniu pliku.
 "use strict";
 const RidOrtho = (() => {
@@ -47,14 +48,70 @@ const RidOrtho = (() => {
       t.onerror = () => { d.close(); bad(t.error); };
     });
   }
+  const SRV = () => !!window.RID_SERVER;
+  // wyłączone w tej przeglądarce (tryb serwera - lista jest wspólna dla grupy, włączenie nie)
+  const off = new Set((() => { try { return JSON.parse(localStorage.getItem("rid-ortho-off") || "[]"); } catch { return []; } })());
+  const saveOff = () => { try { localStorage.setItem("rid-ortho-off", JSON.stringify([...off])); } catch { /* bez zapisu */ } };
   function init() {
-    ready ??= tx("readonly", (st) => st.getAll()).then((all) => {
+    ready ??= (SRV() ? initServer() : tx("readonly", (st) => st.getAll()).then((all) => {
       items = (all || []).sort((a, b) => a.created - b.created);
       changed();
-    }).catch(() => { items = []; });
+    })).catch(() => { items = items || []; });
     return ready;
   }
   const save = (it) => tx("readwrite", (st) => st.put(it));
+  // lista grupy z serwera; dane już pobrane zostają w pamięci
+  async function refresh() {
+    if (!SRV()) return;
+    const r = await fetch("/api/ortho");
+    if (!r.ok) throw new Error(`serwer ${r.status}`);
+    const had = new Map(items.map((i) => [i.id, i])), dsmBefore = items.filter((i) => i.kind === "dsm").map((i) => i.id).join();
+    items = (await r.json()).map((m) => ({ ...m, on: !off.has(m.id), data: had.get(m.id)?.data, blob: had.get(m.id)?.blob }));
+    if (items.filter((i) => i.kind === "dsm").map((i) => i.id).join() !== dsmBefore) version++;
+    changed();
+  }
+  async function initServer() {
+    await refresh();
+    // pliki zapisane dotąd tylko w tej przeglądarce - na serwer (raz), potem usunięte z przeglądarki
+    let local = [];
+    try { local = (await tx("readonly", (st) => st.getAll())) || []; } catch { /* brak IndexedDB */ }
+    for (const it of local) {
+      try { await upload(it); await tx("readwrite", (st) => st.delete(it.id)); } catch (e) { console.warn("ortofoto na serwer:", e); }
+    }
+    if (local.length) await refresh();
+  }
+  // wysłanie gotowego wyniku na serwer (XMLHttpRequest - postęp wysyłania)
+  function upload(it, onFrac) {
+    const q = new URLSearchParams({ kind: it.kind, name: it.name, bbox: it.bbox.join(","), w: it.w || 0, h: it.h || 0, info: it.info || "" });
+    const body = it.kind === "ortho" ? it.blob : new Blob([it.data.buffer]);
+    return new Promise((ok, bad) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", "/api/ortho?" + q);
+      x.setRequestHeader("Content-Type", it.kind === "ortho" ? it.blob.type || "image/png" : "application/octet-stream");
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onFrac?.(e.loaded / e.total); };
+      x.onload = () => {
+        let j = null;
+        try { j = JSON.parse(x.responseText); } catch { /* nie JSON */ }
+        if (x.status >= 200 && x.status < 300 && j) ok(j);
+        else bad(new Error(j?.detail ? `serwer: ${j.detail}` : `serwer odpowiedział ${x.status}`));
+      };
+      x.onerror = () => bad(new Error("brak połączenia z serwerem"));
+      x.send(body);
+    });
+  }
+  // zapis wyniku: na serwer (tryb serwera) albo w przeglądarce
+  async function store(it, progress) {
+    if (!SRV()) { await save(it); items.push(it); return it; }
+    const m = await upload(it, part(progress, "Wysyłam na serwer", 0.96, 1));
+    const s = { ...m, on: true, data: it.data, blob: it.blob };
+    off.delete(m.id); saveOff();
+    items.push(s);
+    return s;
+  }
+  // siatka wysokości modelu (z serwera pobierana przy pierwszym użyciu)
+  const dataOf = (it) => it.data ? Promise.resolve(it.data) : (it._load ??= fetch(`/api/ortho/${it.id}/data`)
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`model ${r.status}`)))).then((b) => (it.data = new Float32Array(b)))
+    .catch((e) => { it._load = null; throw e; }));
 
   // ---- układy współrzędnych (kody EPSG z GeoTIFF / .prj)
   function crsDef(code) {
@@ -204,17 +261,16 @@ const RidOrtho = (() => {
       const d = o * 4;
       out[d] = rgb[s]; out[d + 1] = rgb[s + 1]; out[d + 2] = rgb[s + 2]; out[d + 3] = 255;
     }, part(progress, "Przeliczam położenie", 0.7, 0.92));
-    progress?.("Zapisuję w przeglądarce…", 0.95);
+    progress?.(SRV() ? "Przygotowuję do wysłania…" : "Zapisuję w przeglądarce…", 0.94);
     const cvs = canvas(res.w, res.h);
     cvs.getContext("2d").putImageData(new ImageData(out, res.w, res.h), 0, 0);
     const blob = await toBlob(cvs, alpha ? "image/png" : "image/jpeg");
     const it = { id: "o" + Date.now(), kind: "ortho", name: file.name, created: Date.now(), on: true, bbox: res.bbox, blob,
       info: `${crsName(t.code)} · ${res.w}×${res.h} px` };
-    await save(it);
+    const done = await store(it, progress);
     progress?.("Gotowe", 1);
-    items.push(it);
     changed();
-    return it;
+    return done;
   }
 
   // ---- model pokrycia terenu (NMPT / DSM)
@@ -277,16 +333,15 @@ const RidOrtho = (() => {
     const res = await reproject(d.src, cv, DSM_MAX, (w, h) => { out = new Float32Array(w * h); }, (o, c, r) => { out[o] = bilinear(d.data, sw, sh, c, r); },
       part(progress, "Przeliczam położenie", 0.65, 0.88));
     const shift = await alignShift(out, res.w, res.h, res.bbox, part(progress, "Dopasowuję wysokości do terenu", 0.88, 0.96));
-    progress?.("Zapisuję w przeglądarce…", 0.97);
+    progress?.(SRV() ? "Przygotowuję do wysłania…" : "Zapisuję w przeglądarce…", 0.96);
     if (shift) for (let i = 0; i < out.length; i++) out[i] -= shift;
     const it = { id: "m" + Date.now(), kind: "dsm", name: d.name, created: Date.now(), on: true, bbox: res.bbox, w: res.w, h: res.h, data: out,
       info: `${crsName(d.code)} · ${res.w}×${res.h}${shift ? ` · wysokości przesunięte o ${shift > 0 ? "−" : "+"}${Math.abs(shift).toFixed(1)} m do terenu` : ""}` };
-    await save(it);
+    const done = await store(it, progress);
     progress?.("Gotowe", 1);
-    items.push(it);
     version++;
     changed();
-    return it;
+    return done;
   }
   function bilinear(a, w, h, c, r) {
     if (c < -0.5 || r < -0.5 || c > w - 0.5 || r > h - 0.5) return NaN;
@@ -419,6 +474,7 @@ const RidOrtho = (() => {
     const z = +m[1], x = +m[2], y = +m[3];
     const W = x2lon(x, z), E = x2lon(x + 1, z), N = y2lat(y, z), S = y2lat(y + 1, z);
     const models = items.filter((it) => it.kind === "dsm" && it.on && it.bbox[0] < E && it.bbox[2] > W && it.bbox[1] < N && it.bbox[3] > S);
+    for (const it of models) await dataOf(it);
     let h;
     if (z <= 15) {
       const t = await terrarium(z, x, y);
@@ -457,6 +513,7 @@ const RidOrtho = (() => {
   }
 
   function url(it) {
+    if (SRV() && !it.blob) return `/api/ortho/${it.id}/data`;  // z serwera (pamięć podręczna przeglądarki)
     if (!urls.has(it.id)) urls.set(it.id, URL.createObjectURL(it.blob));
     return urls.get(it.id);
   }
@@ -465,16 +522,29 @@ const RidOrtho = (() => {
     init, addOrtho, addDsm, addFolder, demTile,
     stop() { stopAsked = true; folderStop = true; },  // przerwanie wczytywania (przycisk „Przerwij”)
     onChange(f) { changed = f; },
-    list: () => items.map(({ id, kind, name, on, bbox, info, created }) => ({ id, kind, name, on, bbox, info, created })),
-    async toggle(id, on) { const it = items.find((x) => x.id === id); if (!it) return; it.on = on; if (it.kind === "dsm") version++; changed(); await save(it); },
+    refresh, server: SRV,
+    list: () => items.map(({ id, kind, name, on, bbox, info, created, by, can_delete }) => ({ id, kind, name, on, bbox, info, created, by,
+      can_delete: SRV() ? !!can_delete : true })),
+    async toggle(id, on) {
+      const it = items.find((x) => x.id === id);
+      if (!it) return;
+      it.on = on;
+      if (it.kind === "dsm") version++;
+      changed();
+      if (SRV()) { if (on) off.delete(id); else off.add(id); saveOff(); } else await save(it);
+    },
     async remove(id) {
       const it = items.find((x) => x.id === id);
       if (!it) return;
+      if (SRV()) {
+        const r = await fetch(`/api/ortho/${id}`, { method: "DELETE" });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `serwer ${r.status}`);
+      }
       items = items.filter((x) => x !== it);
       if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); }
       if (it.kind === "dsm") version++;
       changed();
-      await tx("readwrite", (st) => st.delete(id));
+      if (!SRV()) await tx("readwrite", (st) => st.delete(id));
     },
     // dla map: zdjęcia włączone [{id, url, bbox}], czy jest włączony model, wersja (zmiana = nowe kafelki terenu)
     orthos: () => items.filter((it) => it.kind === "ortho" && it.on).map((it) => ({ id: it.id, url: url(it), bbox: it.bbox })),

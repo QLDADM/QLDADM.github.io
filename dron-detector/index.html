@@ -1767,10 +1767,13 @@ async function ensureMap() {
       <div class="info-box" id="orthoinfobox" hidden>Ortofotomapa to zdjęcie - leży na mapie 2D i na terenie w widoku 3D.
         Budynki i drzewa w 3D daje model pokrycia terenu (NMPT / DSM): zapisują go programy do zdjęć z drona (WebODM, Pix4D,
         DJI Terra - zwykle plik „dsm.tif” obok ortofotomapy), a dla Polski można go pobrać z Geoportalu (NMPT, plik ASC albo GeoTIFF).
-        Pliki zostają tylko w tej przeglądarce, nie trafiają na serwer. Duże pliki są zmniejszane: zdjęcie do 4096 px, model do 2048 punktów na bok.</div>
+        ${RidOrtho.server() ? "Wczytane pliki zapisują się na serwerze - widzi je cała Twoja grupa, na każdym urządzeniu. Usunąć może dodający albo MASTER; włączenie i wyłączenie dotyczy tylko tej przeglądarki."
+          : "Pliki zostają tylko w tej przeglądarce (strona bez serwera)."}
+        Duże pliki są zmniejszane: zdjęcie do 4096 px, model do 2048 punktów na bok; na serwer idzie tylko ten wynik.</div>
       ${l.length ? l.map((o) => `<div class="orow"><input type="checkbox" data-oon="${o.id}" ${o.on ? "checked" : ""} title="Pokazuj">
-        <span><b>${esc(o.name)}</b><span class="obadge">${o.kind === "dsm" ? "budynki i drzewa 3D" : "zdjęcie"}</span><br><small>${esc(o.info || "")}</small></span>
-        <button class="btn obtn" data-ofly="${o.id}" title="Pokaż na mapie">Pokaż</button><button class="btn obtn" data-odel="${o.id}" title="Usuń z tej przeglądarki">✕</button></div>`).join("")
+        <span><b>${esc(o.name)}</b><span class="obadge">${o.kind === "dsm" ? "budynki i drzewa 3D" : "zdjęcie"}</span><br><small>${esc(o.info || "")}${o.by ? ` · dodał ${esc(o.by)}` : ""}</small></span>
+        <button class="btn obtn" data-ofly="${o.id}" title="Pokaż na mapie">Pokaż</button>${o.can_delete
+          ? `<button class="btn obtn" data-odel="${o.id}" title="${RidOrtho.server() ? "Usuń z serwera (dla całej grupy)" : "Usuń z tej przeglądarki"}">✕</button>` : ""}</div>`).join("")
         : '<div class="trafnote" style="border:0;margin:0">Nic nie wczytano.</div>'}
       <div class="oadd"><button class="btn" id="orthoadd" ${dis}><span>+ Ortofotomapa</span><small>zdjęcie GeoTIFF</small></button>
         <button class="btn" id="dsmadd" ${dis}><span>+ Budynki i drzewa 3D</span><small>model NMPT / DSM: GeoTIFF albo ASC</small></button>
@@ -1779,7 +1782,11 @@ async function ensureMap() {
         <button class="btn obtn" id="orthostop" title="Przerwij wczytywanie">Przerwij</button></div>` : ""}
       <div id="orthost" class="${orthoErr ? "err" : ""}">${esc(orthoMsg)}</div>`;
   };
-  const setOrthoOpen = (on) => { orthoMenu.hidden = !on; orthoBtn.setAttribute("aria-expanded", on ? "true" : "false"); if (on) { setAntOpen(false); paintOrtho(); } };
+  const setOrthoOpen = (on) => {
+    orthoMenu.hidden = !on;
+    orthoBtn.setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) { setAntOpen(false); paintOrtho(); if (!orthoBusy) RidOrtho.refresh().catch(() => {}); }  // lista grupy mogła się zmienić
+  };
   const showBox = ([w, s, e, n]) => { autoFit = false; map.fitBounds([[s, w], [n, e]], { maxZoom: 18 }); RidMap3d.fitBounds([w, s, e, n]); };
   const orthoRun = async (fn, arg) => {
     orthoBusy = true; orthoErr = false; orthoMsg = "Wczytuję…"; orthoFrac = 0; paintOrtho();
@@ -1811,7 +1818,8 @@ async function ensureMap() {
     if (t.id === "diradd") { dirFile.value = ""; dirFile.click(); return; }
     const o = RidOrtho.list().find((x) => x.id === (t.dataset.ofly || t.dataset.odel));
     if (o && t.dataset.ofly) showBox(o.bbox);
-    if (o && t.dataset.odel && confirm(`Usunąć „${o.name}” z tej przeglądarki?`)) RidOrtho.remove(o.id);
+    if (o && t.dataset.odel && confirm(RidOrtho.server() ? `Usunąć „${o.name}” z serwera? Zniknie dla całej grupy.` : `Usunąć „${o.name}” z tej przeglądarki?`))
+      RidOrtho.remove(o.id).catch((e) => { orthoErr = true; orthoMsg = `Nie usunięto: ${e.message || e}`; paintOrtho(); });
   });
   orthoMenu.addEventListener("change", (e) => { if (e.target.dataset.oon) RidOrtho.toggle(e.target.dataset.oon, e.target.checked); });
   orthoFile.addEventListener("change", () => { if (orthoFile.files[0]) orthoRun(RidOrtho.addOrtho, orthoFile.files[0]); });
