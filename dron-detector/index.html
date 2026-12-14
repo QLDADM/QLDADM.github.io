@@ -184,6 +184,9 @@
   /* historia dronów */
   #histview .hbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
   #histview .hbar label.file input { display: none; }
+  #histview .hpickbar { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-elev); position: sticky; top: 0; z-index: 2; }
+  #histview .hpick { display: inline-flex; align-items: center; margin-right: 7px; cursor: pointer; vertical-align: middle; }
+  #histview .hpick input { width: 18px; height: 18px; margin: 0; cursor: pointer; accent-color: #ef4444; }
   #histview .hbar label.file span { display: inline-block; cursor: pointer; padding: 6px 10px; border: 1px solid var(--line);
     border-radius: 8px; background: var(--panel); }
   #histview .hsum { color: var(--muted); font-size: 13px; margin: 4px 2px; }
@@ -511,7 +514,7 @@ const boards = new Map();      // id urządzenia Bluetooth -> {device, rx, buffe
 let drones = new Map();        // klucz -> {..dane z płytki, seen: ms, first: ms}
 let tags = {};                 // UAS ID -> own | foreign (suma oznaczeń z płytek)
 let names = store.get("rid-names", {});  // UAS ID -> nazwa (tylko na tym telefonie)
-let pinned = new Set(store.get("rid-pinned", []));  // drony przypięte 📌 - zostają na liście mimo braku sygnału
+localStorage.removeItem("rid-pinned");  // dawne przypinanie 📌 - drony i tak zostają na liście i w historii
 let me = null, expanded = null, wakeLock = null;
 const alerted = new Map();     // klucz -> ostatni alarm (ms)
 // sieć walizek: Heltec „odbiornik” przekazuje raporty węzłów LoRa {"n":..}; walizka 1 = ten tablet (jego GPS)
@@ -1479,7 +1482,7 @@ function render() {
       const opDrone = d.olat !== undefined && d.lat !== undefined ? geo(d.olat, d.olon, d.lat, d.lon).dist : null;
       const name = names[d.id];
       let h = `<div class="card ${tag || ""} ${age > STALE_S ? "stale" : ""} ${expanded === k ? "sel" : ""}" data-k="${esc(k)}">
-        <div class="top"><div><div class="uid">${pinned.has(k) ? '<span title="przypięty - zostaje na liście">📌</span> ' : ""}${esc(name || d.id || "bez ID (" + d.mac + ")")}</div>
+        <div class="top"><div><div class="uid">${esc(name || d.id || "bez ID (" + d.mac + ")")}</div>
           ${name ? `<div style="color:var(--muted);font-size:12px">${esc(d.id)}</div>` : ""}</div>${tagBadge(tag)}</div>`;
       const model = droneModel(d.id);
       const cls = d.cl >= 1 && d.cl <= 7 ? `C${d.cl - 1}` : null;
@@ -1500,7 +1503,10 @@ function render() {
         const lv = RidLok.levels(k);
         if (lv.length) h += `<div style="margin-top:4px;font-size:13px;color:var(--muted)">sygnał: ${lv.map((o) => `W${o.site} <b style="color:var(--text)">${o.r}</b>${o.band === "2G4" ? "" : ` (${o.band === "5G" ? "5 GHz" : "BLE"})`}`).join(" · ")} dBm</div>`;
       }
-      if (d.ap) h += `<div style="margin-top:6px">sieć Wi-Fi drona: <b>${esc(d.ap)}</b> · kanał ${d.ach ?? "—"}</div>`;
+      // kanały drona: Remote ID (Wi-Fi 2,4 GHz) i osobna sieć Wi-Fi drona DJI (np. Avata 2 na 5,8 GHz)
+      const chTxt = (c) => `kanał <b>${c}</b> (${c > 14 ? "5 GHz" : "2,4 GHz"})`;
+      if (!d.wifi && (d.ch || d.ap)) h += `<div style="margin-top:6px;line-height:1.5">${d.ch ? `Remote ID: ${chTxt(d.ch)}` : ""}${d.ch && d.ap ? "<br>" : ""}${
+        d.ap ? `sieć Wi-Fi drona: <b>${esc(d.ap)}</b>${d.ach ? ` · ${chTxt(d.ach)}` : ""}` : ""}</div>`;
       h += `<div class="nums">
         <span>wys. <b>${fmt(d.h ?? d.alt, " m")}</b></span>
         ${d.lat !== undefined && RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac) != null ? `<span>AGL <b>${fmt(RidAgl.agl(d.lat, d.lon, d.alt, d.id || d.mac), " m")}</b></span>` : ""}
@@ -1529,9 +1535,6 @@ function render() {
             <button class="own ${tag === "own" ? "active" : ""}" data-act="own" ${d.id ? "" : "disabled"}>${tag === "own" ? "✓ " : ""}Swój</button>
             <button class="foreign ${tag === "foreign" ? "active" : ""}" data-act="foreign" ${d.id ? "" : "disabled"}>${tag === "foreign" ? "✓ " : ""}Obcy</button>
             ${tag ? `<button data-act="-">Usuń oznaczenie</button>` : ""}
-          </div>
-          <div class="row">
-            <button data-pin="1">${pinned.has(k) ? "📌 Odepnij - usuwaj po czasie" : "📌 Zostaw na liście"}</button>
           </div>
           <div class="row">
             ${d.lat !== undefined ? `<a href="https://www.google.com/maps/search/?api=1&query=${d.lat},${d.lon}" target="_blank" rel="noopener">dron w Mapach</a>` : ""}
@@ -2623,8 +2626,6 @@ $("disconnectall").addEventListener("click", () => [...boards.values()].forEach(
 $("hideown").addEventListener("change", render);
 $("clearlist").addEventListener("click", () => {
   drones.clear();
-  pinned.clear();  // wyczyszczona lista - przypięcia też
-  store.set("rid-pinned", []);
   render();
 });
 $("histreload").addEventListener("click", () => sendAll("HIST"));
@@ -2649,12 +2650,6 @@ $("list").addEventListener("click", async (e) => {
     return;
   }
   const k = card.dataset.k, d = drones.get(k);
-  if (e.target.dataset?.pin) {  // przypięcie: dron nie znika z listy po czasie
-    if (pinned.has(k)) pinned.delete(k); else pinned.add(k);
-    store.set("rid-pinned", [...pinned]);
-    render();
-    return;
-  }
   const act = e.target.dataset?.act;
   if (act && d?.id) {
     const nm = $("nameinp")?.value.trim();
@@ -2833,13 +2828,19 @@ async function renderHist() {
     }
   }
   const withPts = fl.filter((f) => f.pts.length > 1);
+  const canDel = !srv || !!serverMe?.master;  // usuwanie: na tym urządzeniu każdy, na serwerze MASTER
+  if (!canDel) histPick = null;
+  if (histPick) for (const id of [...histPick]) if (!fl.some((f) => f.id === id)) histPick.delete(id);  // inny dzień - zaznaczenie od nowa
   let h = refNoteHtml(true) + `<div class="hbar">
       <select id="hday" title="Dzień">${[...days].map(([k, n]) => `<option value="${k}" ${k === histDay ? "selected" : ""}>${dayText(k)} (${n})</option>`).join("") || "<option>brak zapisów</option>"}</select>
       ${srv ? "" : '<label class="file" title="Wskaż plik rid/rid-RRRRMMDD.jsonl z karty microSD CYD"><input type="file" id="hfile" accept=".jsonl,.json,.txt" multiple><span>💾 Wczytaj z karty CYD</span></label>'}
       ${withPts.length ? `<button data-hall="1">Trasy dnia na mapie</button><button data-hexp="kml">KML dnia</button><button data-hexp="gpx">GPX dnia</button>` : ""}
       ${histShown.size ? '<button data-hhide="1">Ukryj trasy</button>' : ""}
       ${total && !srv ? '<button data-hclear="1" class="foreign" title="Kasuje całą historię na tym urządzeniu">Wyczyść historię</button>' : ""}
+      ${canDel && fl.length && !histPick ? '<button data-hpick="1" title="Zaznacz drony albo pojedyncze loty i usuń je razem">Wybierz do usunięcia</button>' : ""}
     </div>
+    ${histPick ? `<div class="hbar hpickbar"><button data-hpickdel="1" class="foreign" ${histPick.size ? "" : "disabled"}>Usuń zaznaczone (${histPick.size})</button>
+      <button data-hpickall="1">${histPick.size === fl.length ? "Odznacz wszystkie" : "Zaznacz wszystkie z dnia"}</button><button data-hpickoff="1">Anuluj</button></div>` : ""}
     <div class="hsum">${total ? `${srv ? `Historia z serwera (${days.size} dni).` : `${total} lotów w historii (ostatnie 90 dni).`}` :
       srv ? "Na serwerze nie ma jeszcze żadnych dronów z Twoich walizek." :
       "Historia jest pusta. Drony zapisują się same, gdy strona jest połączona z płytką, a po połączeniu z CYD strona sama pobiera zapis z jego karty SD (postęp w panelu płytek)."}</div>`;
@@ -2856,8 +2857,9 @@ async function renderHist() {
     const maxH = mx(fs, "maxH"), maxSpd = mx(fs, "maxSpd"), op = fs.map((f) => f.op).find(Boolean), sid = fs.map((f) => f.sid).find(Boolean);
     const first = Math.min(...fs.map((f) => f.first)), last = Math.max(...fs.map((f) => f.last));
     const anyShown = fs.some((f) => histShown.has(f.id));
+    const allPicked = histPick && fs.every((f) => histPick.has(f.id));
     h += `<div class="card ${tag || ""} ${anyShown ? "shown" : ""} ${histSel === key ? "sel" : ""}" data-hkey="${esc(key)}" style="cursor:pointer" title="Dotknij, żeby pokazać na mapie wszystkie trasy tego drona z tego dnia">
-      <div class="top"><div><div class="uid">${esc(flightName(f0))}</div>
+      <div class="top"><div><div class="uid">${histPick ? `<label class="hpick" title="Zaznacz wszystkie loty tego drona z tego dnia"><input type="checkbox" data-hpk="${esc(key)}" ${allPicked ? "checked" : ""}></label>` : ""}${esc(flightName(f0))}</div>
         ${names[uid] ? `<div style="color:var(--muted);font-size:12px">${esc(uid)}</div>` : ""}</div>${tagBadge(tag)}</div>
       ${model ? `<div style="margin-top:4px;color:var(--muted);font-size:13px">${esc(model)}</div>` : ""}
       <div style="margin-top:6px"><b>${fs.length} ${fs.length === 1 ? "lot" : fs.length < 5 ? "loty" : "lotów"}</b> · ${hm(first)} – ${hm(last)}
@@ -2875,7 +2877,7 @@ async function renderHist() {
         ${tag ? `<button data-htag="-" data-uid="${esc(uid)}">Usuń oznaczenie</button>` : ""}
         ${srv && serverMe?.master ? `<button data-hdeldrone="${esc(key)}" class="foreign" title="Usuwa z bazy wszystkie loty tego drona (wszystkie dni)">Usuń drona</button>` : ""}</div>` : ""}
       <div class="flights">${fs.map((f) => `<div class="fl">
-        <span>${histShown.has(f.id) ? `<span class="tsw" style="background:${colorOf(f.id)}"></span>` : '<span class="tsw" style="background:transparent;border-color:var(--line)"></span>'}<b>${hm(f.first)} – ${hm(f.last)}</b>
+        <span>${histPick ? `<label class="hpick"><input type="checkbox" data-hpf="${esc(f.id)}" ${histPick.has(f.id) ? "checked" : ""}></label>` : ""}${histShown.has(f.id) ? `<span class="tsw" style="background:${colorOf(f.id)}"></span>` : '<span class="tsw" style="background:transparent;border-color:var(--line)"></span>'}<b>${hm(f.first)} – ${hm(f.last)}</b>
           <small style="color:var(--muted)">${durText(f.last - f.first)} · ${f.pts.length} pkt${f.maxH !== null ? ` · do ${Math.round(f.maxH)} m` : ""}</small></span>
         <span class="hact">${f.pts.length > 1 ? `<button data-hplay="${esc(f.id)}" title="Odtwórz lot na mapie">▶</button>
           <button data-htrk="${esc(f.id)}" title="${histShown.has(f.id) ? "Ukryj trasę" : "Pokaż trasę"}">${histShown.has(f.id) ? "Ukryj" : "Trasa"}</button>
@@ -3024,6 +3026,16 @@ $("tablive").addEventListener("click", () => setHistMode(false));
 $("tabhist").addEventListener("click", () => setHistMode(true));
 $("histview").addEventListener("change", async (e) => {
   if (e.target.id === "hday") { histDay = e.target.value; hideTracks(); renderHist(); }
+  if (histPick && (e.target.dataset.hpk || e.target.dataset.hpf)) {  // zaznaczanie do usunięcia - bez ponownego pobierania historii
+    const on = e.target.checked, card = e.target.closest(".card");
+    const ids = e.target.dataset.hpk ? histCache.filter((f) => f.key === e.target.dataset.hpk && dayKey(f.first) === histDay).map((f) => f.id) : [e.target.dataset.hpf];
+    for (const id of ids) on ? histPick.add(id) : histPick.delete(id);
+    card.querySelectorAll("input[data-hpf]").forEach((x) => { x.checked = histPick.has(x.dataset.hpf); });
+    const all = card.querySelector("input[data-hpk]"), fids = [...card.querySelectorAll("input[data-hpf]")];
+    if (all) all.checked = fids.length > 0 && fids.every((x) => x.checked);
+    const del = document.querySelector("[data-hpickdel]");
+    if (del) { del.textContent = `Usuń zaznaczone (${histPick.size})`; del.disabled = !histPick.size; }
+  }
   if (e.target.id === "hfile") {
     let flights = 0, frames = 0, skipped = 0;
     for (const file of e.target.files) {
@@ -3037,6 +3049,7 @@ $("histview").addEventListener("change", async (e) => {
     renderHist();
   }
 });
+let histPick = null;  // tryb „Wybierz do usunięcia”: zbiór zaznaczonych lotów (id), null = wyłączony
 let histSel = null, histSelTracks = [];  // dron zaznaczony w historii (klucz); trasy pokazane tylko przez zaznaczenie
 $("histview").addEventListener("click", async (e) => {
   const b = e.target.closest("button");
@@ -3078,7 +3091,33 @@ $("histview").addEventListener("click", async (e) => {
   else if (d.hhide) { hideTracks(); renderHist(); }
   else if (d.hkml || d.hgpx) { const f = histCache.find((x) => x.id === (d.hkml || d.hgpx)); if (f) exportFlights([f], d.hkml ? "kml" : "gpx", `dron_${fileStamp(f)}`); }
   else if (d.hexp) exportFlights(day, d.hexp, `drony_${histDay}`);
-  else if (d.hdel) {
+  else if (d.hpick) { histPick = new Set(); renderHist(); }
+  else if (d.hpickoff) { histPick = null; renderHist(); }
+  else if (d.hpickall) {
+    const fl = histCache.filter((f) => dayKey(f.first) === histDay);
+    histPick = histPick.size === fl.length ? new Set() : new Set(fl.map((f) => f.id));
+    renderHist();
+  } else if (d.hpickdel) {
+    const fl = histCache.filter((f) => histPick.has(f.id)), drones_ = new Set(fl.map((f) => f.key)).size;
+    if (!fl.length) return;
+    const n = fl.length, lw = n === 1 ? "lot" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "loty" : "lotów";
+    if (!confirm(`Usunąć ${n} ${lw} (${drones_} ${drones_ === 1 ? "dron" : "drony/dronów"}) z historii${window.RID_SERVER ? " na serwerze" : ""}?`)) return;
+    b.disabled = true; b.textContent = "Usuwam…";
+    let bad = 0;
+    for (const f of fl) {
+      histShown.delete(f.id);
+      try {
+        if (window.RID_SERVER) {
+          const r = await fetch(`/api/flights?key=${encodeURIComponent(f.key)}&first=${f.first}&last=${f.last}`, { method: "DELETE" });
+          if (!r.ok) bad++;
+        } else await RidHist.remove(f.id);
+      } catch { bad++; }
+    }
+    if (bad) alert(`Nie usunięto ${bad} z ${n} lotów - spróbuj ponownie.`);
+    histPick = null;
+    hideTracks();
+    renderHist();
+  } else if (d.hdel) {
     if (!confirm("Usunąć ten lot z historii?")) return;
     histShown.delete(d.hdel);
     if (window.RID_SERVER) {  // z bazy serwera: punkty tego drona z czasu lotu
